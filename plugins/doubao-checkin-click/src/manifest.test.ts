@@ -1,0 +1,13 @@
+import { describe, expect, it } from 'vitest'
+import { PluginManifest } from '@antumi/plugin-sdk'
+import manifest from '../manifest.json' with { type: 'json' }
+import { createHandlers } from './handlers.js'
+
+describe('plugin scaffold', () => {
+  it('has a valid manifest with matching quota and check-in handlers', () => {
+    const parsed = PluginManifest.parse(manifest)
+    const handlers = createHandlers()
+    expect(Object.keys(handlers.quotas)).toEqual((parsed.contributes.quotas ?? []).map((quota) => quota.id))
+    expect(Object.keys(handlers.checkins)).toEqual((parsed.contributes.checkins ?? []).map((checkin) => checkin.id))
+  })
+})

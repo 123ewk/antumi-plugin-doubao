@@ -1,0 +1,16 @@
+{
+  "name": "antumi-plugin-doubao",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Antumi Doubao daily check-in plugins (Windows only).",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "workspaces": [
+    "plugins/*"
+  ],
+  "scripts": {
+    "check": "npm run check --workspaces"
+  }
+}

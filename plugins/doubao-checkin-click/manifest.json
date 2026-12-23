@@ -1,0 +1,69 @@
+{
+  "id": "ewk.doubao-checkin-click",
+  "version": "0.1.0",
+  "name": "豆包额度与签到（客户端点击）",
+  "description": "在「设置 → 额度」显示豆包可用额度，点击签到后打开豆包桌面端并模拟一次真实点击，确认成功后退出客户端（仅 Windows）。",
+  "translations": {
+    "en": {
+      "name": "Doubao balance and check-in (desktop app)",
+      "description": "Shows your Doubao balance under Usage. Checking in opens the Doubao desktop app, clicks its real check-in button and closes it after confirming (Windows only)."
+    }
+  },
+  "engines": {
+    "antumi": ">=0.23.4-beta.3 <1.0.0"
+  },
+  "contributes": {
+    "quotas": [
+      {
+        "id": "doubao",
+        "title": "豆包额度",
+        "translations": {
+          "en": {
+            "title": "Doubao balance"
+          }
+        }
+      }
+    ],
+    "checkins": [
+      {
+        "id": "daily",
+        "target": {
+          "quota": "doubao"
+        },
+        "timeZone": "Asia/Shanghai"
+      }
+    ]
+  },
+  "entry": {
+    "runtime": "node",
+    "main": "main.mjs"
+  },
+  "access": {
+    "antumi": [],
+    "network": [
+      "https://www.doubao.com"
+    ],
+    "files": [
+      {
+        "path": "~/AppData/Local/doubao_cli/doubao-cli-pc-login",
+        "mode": "read"
+      },
+      {
+        "path": "~/AppData/Local/Doubao",
+        "mode": "read"
+      }
+    ],
+    "processes": [
+      "powershell.exe",
+      "reg.exe",
+      "taskkill.exe",
+      "Doubao.exe"
+    ]
+  },
+  "env": [
+    "LOCALAPPDATA",
+    "USERPROFILE",
+    "APPDATA",
+    "SYSTEMROOT"
+  ]
+}

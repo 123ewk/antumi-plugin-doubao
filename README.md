@@ -20,6 +20,17 @@
 
 详细的设计决策见 [docs/PLAN.md](docs/PLAN.md)。
 
+## 开发
+
+需要 Node ≥ 22.13。SDK 0.18.0 暂未发布到 npm 时，仓库内已打包 `vendor/antumi-plugin-sdk-0.18.0.tgz`，两个插件通过 `file:../../vendor/...` 引用它；SDK 正式发布后可换成 `^0.18.0`。
+
+```sh
+npm install
+npm run check   # 对两个插件分别执行 typecheck、测试、构建
+```
+
+构建产物在 `plugins/<插件>/dist/plugin/` 与同名 ZIP；`dist/` 不提交。
+
 ## 状态
 
-当前仓库为初始脚手架：目录结构和设计文档已就绪，两个插件的实现尚未开始。
+脚手架已搭建完成：根目录 workspace、两个插件的 `manifest.json` / 构建配置 / 占位 handler 与测试、锁文件和 CI 工作流均已就绪，`npm run check` 通过。完整实现逻辑与兼容方式见 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)，当前 handler 还是占位实现。

@@ -59,7 +59,7 @@ Antumi 已合入原生豆包账号卡片（登录态、余额、只读签到状�
 | 活动组 | 以 `launch` 返回的 `campaign_group_code` 为准；为空即视为没有活动 |
 | 活动截止时间 | 不写死日期（当前活动据知到 12 月 31 日）；以接口返回的活动/任务存在与否为准，结束后返回 `inactive` |
 | 账号标识 `subject` | CLI 登录态中的真实 `user_id` |
-| 路径/环境 | 通过声明的 `LOCALAPPDATA` / `USERPROFILE` / `APPDATA` / `SystemRoot` 或插件 `dataDir` 获取 |
+| 路径/环境 | 通过声明的 `LOCALAPPDATA` / `USERPROFILE` / `APPDATA` / `SYSTEMROOT` 或插件 `dataDir` 获取 |
 
 仅保留协议本身必需的常量（域名、接口路径、`aid` 等协议参数、`doubaoapp` 协议名、UI 按钮匹配文案）。
 

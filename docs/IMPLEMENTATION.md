@@ -1,0 +1,235 @@
+# 实现逻辑与兼容说明
+
+本文记录两个豆包签到插件的实现逻辑、与 Antumi 插件宿主的对应关系、与本地已有实现的衔接方式，以及需要避开的硬编码和兼容边界。实现时以本文为准。
+
+## 1. 本地已有实现位置
+
+Antumi 主仓库（分支 `feat/doubao-checkin` / `fix/doubao-checkin-app-launch` 的历史提交）里有已经验证过的实现，可作为插件移植的参考，但**不能直接依赖主仓库的私有模块**：
+
+| 本地实现 | 位置 | 可复用的逻辑 | 插件里必须调整的地方 |
+| --- | --- | --- | --- |
+| 豆包 CLI 登录态读取、DPAPI 解密、Cookie 解析 | `packages/core/src/agents/doubao/doubao-auth.ts`（当前主线及 `3faf8ff0`） | `doubao_cli/doubao-cli-pc-login` 路径规则、`DCSW1` 前缀、`.NET ProtectedData::Unprotect` 调用方式、`device` / `session` 二进制字段解析、`account` 中读取 `user_id` | 插件环境只有 `PATH` + `env` 白名单 + `ELECTRON_RUN_AS_NODE`；PowerShell 路径从 `SYSTEMROOT` 获取；每次调用新进程，不能依赖跨调用缓存 |
+| 只读请求参数/请求头、额度解析 | `packages/core/src/agents/doubao/doubao-api.ts`、`doubao-usage.ts` | 静态协议参数、CLI 设备号、Cookie 请求头、`quota/summary` 解析 | 增加 `subject: user_id`；Windows 以外返回不可用；不写死版本号 |
+| 桌面端协议版本动态读取 | `packages/core/src/agents/doubao/doubao-client-versions.ts` | 读 `manifest.json` 的 `version`，从最新 `saman_frontend_*.log` 请求参数读取 `runtime_version` / `pc_version` | 去掉任何兜底版本常量；插件中按文件 mtime 可选缓存到 `dataDir`，不缓存到内存跨调用 |
+| 只读签到状态（`launch → v3/detail`） | `packages/core/src/agents/doubao/doubao-checkin.ts`（收窄后的版本） | 请求格式、任务字段解析、`daily_signin`、`checked_in_today`、`continuous_days`、`last_checkin_date`、`reward.reward_amount` | 不写死 `DEFAULT_GROUP`；活动组为空或没有 `daily_signin` 时返回 `inactive`；映射为插件 `PluginCheckinInspection` |
+| 完整纯协议签到流程 | git 提交 `88ca6f37` 的 `packages/core/src/agents/doubao/doubao-checkin.ts`、`doubao-desktop.ts`、`doubao-signer.ts` | 桌面端设备参数动态读取、`biz.pak` DataPack v5 提取 `bdms.js`、`a_bogus` 签名、`landing/get → landing/report → landing/checkin` 流程、`x-ms-token` 转发、结果回查 | 去掉 `doubao-checkin-state.json` 当日熔断（交给宿主）、去掉 `DEFAULT_GROUP`、去掉 `pc_version 2.40.20` / Chromium `147` / `1.0.1.20-alpha.08` 等写死值、签名子进程里的屏幕分辨率/核心数/内存/UA 等指纹参数改为运行时实际值 |
+| 客户端打开与真实窗口显示 | `packages/desktop/src/main/checkin-app.ts`（`a4201e0c` 等） | 从注册表 Scheme 命令解析可执行文件、`spawn` 直启、`?` 启动后通过 PowerShell EnumWindows + `ShowWindow(9)` 恢复/显示主窗口 | 把 OS 调用搬进插件后台（PowerShell 子进程），不依赖 Electron main 或 IPC |
+| 客户端真实点击原型 | 主仓库 worktree 的 `stash@{0}`（`wip: doubao auto check-in click`）里的 `packages/desktop/src/main/doubao-checkin-automation.ts` 与 `AccountCheckin.tsx` 流程 | 启动参数 `--force-renderer-accessibility`、UI Automation 查找「立即签到」按钮、DPI 感知、真实鼠标点击、轮询只读状态确认、`taskkill /T /F` 完全退出 | 插件 `claim` 里自己实现完整流程（55 秒内）；去掉插件宿主已负责的 UI/轮询展示；补上 preflight 与清理 |
+
+## 2. 插件与宿主的能力对应
+
+两个插件都只声明：
+
+```json
+"contributes": {
+  "quotas": [{ "id": "doubao", "title": "豆包额度" }],
+  "checkins": [{ "id": "daily", "target": { "quota": "doubao" }, "timeZone": "Asia/Shanghai" }]
+}
+```
+
+宿主（Antumi core + desktop）负责：
+
+- 在底栏状态栏和「设置 → 额度」渲染额度卡片、启用签到确认和「签到」按钮；
+- 每 15 分钟刷新额度（及启用/更新/设置变化/手动刷新时）；
+- 用户启用签到后，才调用 `inspect`；用户点「签到」才调用 `claim`；
+- 记录 `subject` 与日期，把每次 `claim` 尝试先写盘；同一账号当天失败/不确定/成功后都不再提交，只重新 `inspect`；
+- 每天结束前两分钟、服务日与本地日期不一致时不提交；
+- `claim` 返回后自动再 `inspect`，只有 `done` 才算签到成功并刷新余额。
+
+插件不重复实现上述任何一项。
+
+## 3. 公共模块实现逻辑（两个插件共用逻辑，放在各自 `src/` 或后续 `shared/`）
+
+插件包只打包自己的入口与依赖，不能导入 Antumi core；公共逻辑以源码形式通过相对路径共享并在各自 esbuild 构建时打入各自的 `main.mjs`。
+
+### 3.1 登录态读取（`doubao-cli-session`）
+
+- 只在 `process.platform === 'win32'` 运行；其他平台返回不可用。
+- 登录目录：`path.join(process.env.LOCALAPPDATA, 'doubao_cli', 'doubao-cli-pc-login')`。
+- 读取 `account`（JSON，取 `user_id`）定位 `<user_id>/session`；找不到时按目录扫描唯一数字目录；没有有效目录则视为未登录。
+- `device` 与 `session` 文件均为 `DCSW1` + DPAPI 密文：
+  - 在内存读取原始文件内容；
+  - 通过 `child_process.execFile` 启动：
+    `%SYSTEMROOT%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command <内联脚本>`；
+  - 密文与熵用 JSON 从 **stdin** 传入，脚本用 `.NET ProtectedData::Unprotect`（`CurrentUser` scope）解密后只往 stdout 输出 base64 明文；
+  - 设置超时（约 10 秒）、限制输出大小、错误不输出密文或 Cookie；
+  - 两次解密：`device`（固定 entropy）→ 解析 `device_id`；`session`（entropy 含 `device_id`/`user_id`）→ 解析 Cookie（`sessionid` / `sessionid_ss` 等）。
+- 明文只保存在本次调用内存；不写入文件、不控制台输出、不放错误消息。
+- 返回 `{ userId, deviceId, cookies, cookieHeader, sessionToken }`，不缓存跨调用。
+- 可选优化：一次 `inspect` / `claim` 内复用已解密结果；不要写 `device`/`session` 或任何 CLI 文件。
+
+### 3.2 只读请求上下文（`doubao-api`）
+
+- `DOUBAO_ORIGIN = 'https://www.doubao.com'`，`DOUBAO_AID = '582478'`。
+- 静态协议参数（`version_code`、`language`、`device_platform`、`aid`、`os`、`real_aid`、`pkg_type`、`region`、`sys_region`、`samantha_web`、`web_platform`、`use-olympus-account`、`runtime`、`client_platform`、`channel`）与原实现一致；这些是接口协议常量，不是环境路径/版本/设备号。
+- `device_id` 只用 CLI 登录态里解析出的真实设备号；不存在时直接失败，不编造兜底值。
+- 请求头：`Cookie: session.cookieHeader`、`User-Agent: Mozilla/5.0`、`Referer`、`Accept`、`Accept-Language`、`Content-Type`、`Agw-Js-Conv: str`（实测余额与只读状态接口用这些即可，不需要伪造完整浏览器头）。
+- 请求都带 `AbortSignal.timeout(...)` 并监听宿主传入的 `signal`。
+
+### 3.3 客户端协议版本（`doubao-client-versions`）
+
+- 桌面端目录（Windows）：
+  - manifest：`%LOCALAPPDATA%\Doubao\Application\app\manifest.json`
+  - 前端日志：`%LOCALAPPDATA%\Doubao\User Data\sdk_storage\log\saman_frontend_*.log`
+- `pc_version`：manifest 的 `version`（校验 `\d+(\.\d+)+`）；读不到时从最新日志请求参数 `pc_version` 取。
+- `runtime_version`：从最新（按 mtime 倒序最多 3 个）日志尾部（最多约 512 KiB）的请求查询串里匹配 `[?&]runtime_version=<版本字符串>`。
+- **没有任何默认版本常量**。拿不到版本信息时：
+  - 余额仍可只读（只依赖 CLI 设备号）；
+  - 只读签到状态无法查询 → `inspect` 返回 `needs_action`（提示安装并打开一次豆包桌面端）；
+  - 纯协议 `claim` 需要版本和设备参数 → 返回 `failed` 且不发送任何请求。
+
+### 3.4 只读签到状态（`doubao-status`）
+
+1. `POST /alice/user/launch`，body `{ "aid": "582478" }`，取 `data.ug_campaign_info.campaign_group_code`。
+   - 如果返回空或不含活动组：**当前没有活动**（`inactive`），不回落写死的 `pc_incentive_task_mvp_v3`。
+2. `POST /alice/ug/campaign/v3/detail/`，body `{ "campaign_group_code": group }`。
+   - 解析 `data.tasks`，找 `campaign_code === 'daily_signin'`；
+   - 读 `daily_checkin.checked_in_today`、`continuous_days`、`last_checkin_date`、`reward.reward_amount`；
+   - 没有 `daily_signin` 任务或 `checked_in_today` 缺失 → 视为活动未开放/已结束（`inactive`），不抛通用错误；
+3. 错误区分：
+   - HTTP 401/403 或业务码 `10003/100001/100005/710010101` → 登录失效（需要用户重新 `doubao login`）；
+   - 其他 HTTP/网络/解析错误 → 查询失败（`inspect` 返回 `unknown`，消息不包含响应正文）。
+
+### 3.5 额度（`quotas.doubao`）
+
+1. 检查 Windows 与 CLI 登录态；没有登录时抛出 `PluginError`（用户可读提示，不带 Cookie）。
+2. `POST /alice/commerce/sale/subscription/quota/summary/`，使用 CLI 设备号 + Cookie；解析 `quota_remaining_amount`、`current_subscription.display.short_name/product_name`。
+3. 返回：
+   ```ts
+   { subject: session.userId, plan, wallet: { balance } }
+   ```
+   `subject` 必须是 CLI 登录态的真实 `user_id`（不能写死 `default`、不能是邮箱）；宿主用它在签到前核对当前账号。
+4. 登录失效（401/403 或业务码）→ 抛出 `PluginError` 提示重新 `doubao login`；非 Windows → 抛出不可用提示（宿主显示刷新失败，不影响对话）。
+
+## 4. `checkins.daily` 实现逻辑
+
+### 4.1 `inspect`（只读，≤28 秒）
+
+返回 `PluginCheckinInspection`：
+
+| 情况 | 返回 |
+| --- | --- |
+| 非 Windows、CLI 未登录、登录失效、缺少桌面端版本信息 | `{ state: 'needs_action', message: '...' }`（提示检查系统/运行 `doubao login`/安装并打开豆包桌面端） |
+| 网络/接口错误无法判断 | `{ state: 'unknown', message: '暂时查不到豆包签到状态' }` |
+| 接口正常返回且 `checked_in_today === true` | `{ state: 'done', subject: userId, serviceDay, streakDays }` |
+| 接口正常返回且 `checked_in_today === false` | `{ state: 'available', subject: userId, serviceDay, streakDays }` |
+| `launch` 活动组为空或 `detail` 没有 `daily_signin` 任务（含活动到期） | `{ state: 'inactive' }`（不带 subject；`available`/`done` 才需要 subject） |
+
+- `serviceDay` 使用豆包按 `Asia/Shanghai` 计算的服务日：`done` 优先用 `last_checkin_date`（服务给出的实际日期），否则用当前上海日期；`available` 用当前上海日期。格式 `YYYY-MM-DD`。
+- 不得有任何副作用：只 GET 类 POST 查询 `launch` / `v3/detail`，不点按钮、不发写请求。
+- 点击版额外做只读 preflight（避免浪费当日尝试）：探测豆包桌面端是否可自动化；如果进程正在运行但不是以辅助访问方式启动的（命令行为不含 `--force-renderer-accessibility`），返回 `needs_action`，提示用户先完全退出豆包桌面端后再试。`inspect` 不启动/不关闭豆包。
+
+### 4.2 `claim` 公共前置检查（≤55 秒）
+
+宿主在调用 `claim` 前已经记录了今日尝试；**一旦进入 `claim`，当天不会因为失败而允许重试**，所以：
+
+1. 重新读取当前 CLI 登录态；核对 `current.userId === expectedSubject` 且当前上海服务日 === `expectedDay`；不一致立即返回 `{ state: 'failed', subject: current.userId, message: '账号或日期已变化，未提交' }`，不提交任何东西。
+2. 再查一次只读状态：
+   - 已 `done` → 返回 `{ state: 'done', subject, serviceDay, streakDays }`，不提交；
+   - 没有活动（`inactive`）→ 返回 `{ state: 'inactive' }`，不提交；
+   - 查询失败 → 返回 `{ state: 'failed', subject, message: '未能确认签到状态，未提交' }`（宁可不提交）。
+3. 超时/取消：所有网络请求与子进程都传入 `signal`（或绑定 `AbortController`）；`signal` 触发时终止 PowerShell/子进程；如果已经提交或已经点击，返回 `unconfirmed`（不确定，交给宿主当天锁定+复查）。
+
+### 4.3 纯协议版 `claim`
+
+需要额外读取豆包桌面端（签名 SDK 与设备参数）：
+
+1. 动态读取桌面端：
+   - `manifest.json` → `pc_version`；`Last Version` → Chromium 版本；`Local State` / 日志请求参数 → `web_id`、`tea_uuid`、`device_id`、`fp`、`pc_version`、`runtime_version`、`chromium_version` 等；
+   - 从 `biz.pak`（Chromium DataPack v5，entry id=1 是 JSON 清单）中只读提取 `stable/*/bdms.js`（按 semver 取最新，不写死偏好版本）；
+   - 任何必需参数缺失 → 返回 `failed` 并说明未提交，不编造设备号/版本。
+2. 生成签名：在独立短生命周期 Node 子进程（`process.execPath` + `ELECTRON_RUN_AS_NODE=1`，stdin 传 JSON，stdout 只返回签名后的 URL）里执行 `bdms.js`，不在插件主进程直接 `eval`。子进程里的浏览器环境参数（屏幕宽高、硬件并发数、deviceMemory、UA 主版本、时间偏移等）从当前机器和动态版本读取，不写死 `1707×1030`、`8`、`147` 等旧常量（`os.cpus().length`、`os.totalmem()`，屏幕参数通过 PowerShell/系统信息读取；拿不到真实值时使用明确标记或不发请求，不写死固定值）。
+3. 请求顺序（与原实现一致）：
+   - `POST /alice/ug/campaign/landing/get`（`scene = group`）读取 `landing_cards` 中 `daily_signin` 的 `card_id`/`button_id`；
+   - `POST /alice/ug/campaign/landing/report`（`event_type: 'user_operate'`、`biz_event_name: 'check_in'`、`card_event`；带签名）——原实现为 best-effort，失败不阻塞签到；如审核/规范不接受伪造点击埋点，可优先评估是否可省略该步（需真实账号验证服务端是否接受）；
+   - `POST /alice/ug/campaign/landing/checkin`，body `{ "scene": group }`，带 `msToken`、`a_bogus` 签名，**最多一次**；请求失败/网络异常/响应无法判断 → `unconfirmed`，不重试；
+   - 成功后用只读 `v3/detail` 回查；确认 `checked_in_today === true` 后返回：
+     ```ts
+     {
+       state: 'claimed',
+       subject: userId,
+       serviceDay: detail.last_checkin_date, // 服务返回的实际入账日期；没有就省略，不用提交前的日期填
+       streakDays: detail.continuous_days,
+       reward: { amount: 200, unit: '积分' } // 只有服务返回 reward_amount 时才带
+     }
+     ```
+   - 服务明确拒绝/登录失效 → `failed`（未提交或服务明确拒绝）；业务码如 `710010702` 表示已消耗或风险拒绝 → 返回 `failed`/`unconfirmed` 需谨慎，规则见下。
+4. 宿主层面已经保证同日不重试，因此插件不再读写任何本地熔断文件（旧 `~/.antumi/doubao-checkin-state.json` 逻辑删除）。
+
+### 4.4 启动客户端 + 真实点击版 `claim`
+
+1. 前置核对同 4.2；并确认桌面端状态：
+   - 读取注册表 `HKCR/HKCU/HKLM\<scheme>\shell\open\command`（`scheme = doubaoapp`）解析豆包可执行文件路径并检查文件存在；找不到 → `failed`（未点击）。
+   - 若豆包已由用户以普通方式启动（无 `--force-renderer-accessibility`）：不应进入这里（`inspect` 已返回 `needs_action`）；兜底返回 `failed` 并提示先完全退出豆包。
+2. 启动：若豆包未运行，用 `spawn(exe, ['--force-renderer-accessibility'], { detached: true, stdio: 'ignore' })` 启动（不经过 shell）。
+3. 等待窗口：PowerShell 内联脚本（`powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command <脚本字符串>`，插件包不能带 `.ps1` 文件）：
+   - `SetProcessDpiAwarenessContext(-4)` 保证坐标与 DPI 对齐；
+   - `EnumWindows` 找该进程最大的 `Chrome_WidgetWin_1` 主窗口，`ShowWindow(SW_RESTORE)` 恢复隐藏/最小化窗口，临时置顶 + `SetForegroundWindow`；
+   - 用 `UIAutomationClient` 遍历控件，找 `ControlType.Button` 且名称匹配签到按钮（当前为「立即签到」；匹配规则排除「已签到」等；文案变化时返回明确失败而不是乱点）；
+   - `SetCursorPos` 到按钮中心，`mouse_event(LEFTDOWN/UP)` 完成一次真实鼠标点击，点击后恢复原鼠标位置、取消置顶；
+   - 点击后轮询只读状态（约每 1.2 秒一次、总预算 55 秒内）直到 `checked_in_today === true`；
+   - 确认成功后完全退出豆包进程：先 `PostMessage(WM_CLOSE)` 尝试优雅退出，再对仍存在的 `Doubao.exe` 进程执行 `taskkill.exe /PID <main> /T /F`，确认无残留进程后返回；
+   - 超时/取消/异常：结束自己启动的 PowerShell 子进程；若已点击但状态未确认 → `unconfirmed`；若从未点击且确定无提交 → `failed`。
+4. 返回结果同 4.3 的完成格式（`serviceDay` 取回查的 `last_checkin_date`，`streakDays` 取 `continuous_days`，`reward` 有则带）。
+5. 如果豆包原本就由用户打开并且带有辅助访问标志（例如之前由插件启动后未关闭），点击成功后在用户要求下也完全退出客户端；具体是否关闭用户原本打开的实例，由设置项/后续决定（默认与旧需求一致：成功后完全退出）。
+
+## 5. 兼容方式与边界
+
+### 5.1 Antumi / 插件宿主兼容
+
+- 最低宿主：Antumi `0.23.4-beta.3`（`PLUGIN_CHECKINS_SINCE`），SDK `0.18.0`；`engines.antumi: ">=0.23.4-beta.3 <1.0.0"`。更早版本无法安装（防止 manifest 中 `checkins` 被静默丢弃）。
+- 插件包内 vendored SDK：`vendor/antumi-plugin-sdk-0.18.0.tgz`（由本地主仓库 `packages/plugin-sdk` 打包），当前不依赖 npm 已发布版本；SDK 正式发布后可改为 `^0.18.0`。
+- 插件只声明 `contributes.quotas` + `contributes.checkins`，不依赖 `pages`/`views`/`schedules` 等可选能力；旧版插件宿主（不支持 checkins）不会安装此包。
+- 插件状态：无跨调用内存；不依赖 `host.call` 或 `access.antumi` 数据；失败消息通过 `PluginError` 或 `message` 字段给用户，不输出 Cookie/Token/响应正文。
+- 同一插件更新或设置变化时，宿主按规则要求用户重新启用签到；更新保持 `subject`（`user_id`）稳定即可继续识别账号。
+- 插件展示位置只有桌面端底栏/「设置 → 额度」；手机端不显示，不额外提供页面。
+- **不重复**：不修改任何原生账号卡片/额度读取逻辑（主仓库已有）；不自行做当日熔断或跨日检查；不实现登录 UI。
+
+### 5.2 平台兼容
+
+- 仅支持 **Windows**（`process.platform === 'win32'`）：
+  - 非 Windows 上 `quotas.doubao` 抛不可用错误；`inspect` 返回 `needs_action`/`unknown` 提示仅支持 Windows；`claim` 返回 `failed`。
+- 插件后台运行在 **core 所在机器**：
+  - 点击版必须要求 core 在本机 Windows 且用户处于交互式桌面会话（远程 SSH/Linux/macOS 后端无法打开用户面前的豆包）；
+  - 纯协议版需要本机存在豆包 CLI 登录文件；读取桌面端 SDK/参数还要求本机安装过豆包桌面端（仅余额可不需要桌面端）。
+- 豆包桌面端版本变化：
+  - `manifest.json` / 日志读取失败 → 状态不可用（`needs_action`），不发写请求；
+  - `biz.pak` DataPack v5 结构变化 → 找不到 `bdms.js` 则 `failed`，不退回其他签名实现；
+  - 按钮文案/界面变化 → 点击版找不到按钮返回 `failed`，不盲点。
+- 豆包签到活动预计到 2026-12-31：
+  - **不写死日期**；活动组为空 / 无 `daily_signin` 任务自动 `inactive`；活动若延期或更换活动组，跟随 `launch` 返回值动态变化。
+
+### 5.3 权限与打包兼容
+
+- manifest `env` 只能用大写变量名：`LOCALAPPDATA`、`USERPROFILE`、`APPDATA`、`SYSTEMROOT`（Windows 上 `process.env` 大小写不敏感；读取时用 `env.SYSTEMROOT ?? env.SystemRoot` 兼容）。
+- 插件包限制：不能放 `.ps1` 或原生二进制；PowerShell 脚本只能内联字符串；文件只能是允许扩展名；依赖全部打进 `main.mjs`。
+- `access.files` 只读 CLI 登录目录和桌面端目录；`access.network` 只列 `https://www.doubao.com`；`access.processes` 列实际调用的程序；不声明 `access.antumi` 范围（空数组）。
+- 市场扫描注意：
+  - 纯协议版若使用 `eval`/`new Function`/`vm` 执行运行时提取的 `bdms.js` 会被扫描/审核拦下；插件源码必须避免字面量动态执行（可考虑独立子进程加载），并预期官方市场可能仍需维护者特批/仅本地分发。
+  - 点击版不涉及签名和风控绕过，主要扫描点是内联 PowerShell、`child_process` 调用与注册表读取，需要如实列出 `processes`/`files`，必要时按审核意见调整。
+
+## 6. 测试与验收计划
+
+### 单元测试（不依赖真实账号）
+
+- 登录态解析：4 字节对齐的 `device` / `session` 二进制、`DCSW1` 校验、Cookie 解析、DPAPI 调用注入 mock。
+- 动态版本读取：manifest 版本、日志尾部正则、无日志/无 manifest 时返回 null，不回落常量。
+- 只读状态解析：`checked_in_today` true/false、`continuous_days`、回报 reward、`last_checkin_date`、空活动组、缺少 `daily_signin` → `inactive`、登录失效码、HTTP 错误。
+- 额度解析：`quota_remaining_amount`（含逗号）、订阅名、`subject` 为 `user_id`。
+- 插件 handler 使用 `@antumi/plugin-sdk/testing` 的 `testPlugin`：`quota('doubao')`、`inspectCheckin('daily')`、`claimCheckin('daily', { expectedSubject, expectedDay })`；验证 `expectedSubject`/`expectedDay` 不匹配时不提交、已 `done` 不提交、`unconfirmed` 不重试。
+- 点击版 PowerShell 自动化脚本：对脚本字符串做语法/参数检查；注册表路径解析测试（HKCR/HKCU/HKLM、引号/无引号/REG_EXPAND_SZ、失效路径）；按钮匹配与结果映射的纯函数测试。
+- 构建：`npm run check` 验证 manifest（含 `checkinEnginesReady`）、typecheck、测试和 ZIP 打包。
+
+### 集成/手动验证（Windows 实机）
+
+- 使用 Antumi 隔离目录（`ANTUMI_HOME=~/.antumi-demo`）安装 `dist/plugin/*.zip` 或开发模式目录；
+- 在「设置 → 额度」确认豆包额度卡片、启用签到、点击签到、成功后余额刷新、当日不可重复提交；
+- 验证活动结束模拟（fixture 空活动组/无 `daily_signin`）时显示无活动且不报错；
+- 点击版验证：未运行豆包时启动并弹出主窗口、UIA 找到按钮、真实点击、确认后完全退出；豆包已运行但未带辅助访问参数时 `inspect` 返回 `needs_action`；关闭失败/超时的清理。
+
+## 7. 待实现顺序建议
+
+1. 两个插件共用的 `src/doubao-auth.ts`、`doubao-api.ts`、`doubao-client-versions.ts`、`doubao-status.ts`、`doubao-quota.ts`（可从本地已有实现移植，去掉主仓库依赖和硬编码）。
+2. 两个插件的 `src/handlers.ts` 接入 `quotas.doubao`、`checkins.daily.inspect` 与点击版的 `claim`。
+3. 纯协议版补齐桌面端设备参数、`biz.pak` 提取、签名子进程与 `landing/*` 写链路（待确认市场/风险策略后）。
+4. 补充单元测试与 Windows 手动验证，构建 ZIP 发布到 GitHub Release。
