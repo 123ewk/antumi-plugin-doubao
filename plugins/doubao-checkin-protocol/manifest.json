@@ -54,7 +54,8 @@
       }
     ],
     "processes": [
-      "powershell.exe"
+      "powershell.exe",
+      "reg.exe"
     ]
   },
   "env": [

@@ -45,7 +45,7 @@ Antumi 已合入原生豆包账号卡片（登录态、余额、只读签到状�
   2. 从注册表 `HKCR/HKCU/HKLM\<scheme>\shell\open\command` 动态解析可执行文件路径（不写死安装目录）；
   3. 以 `--force-renderer-accessibility` 启动豆包桌面端，恢复/置前可能隐藏或最小化的主窗口；
   4. 用 PowerShell（UIAutomationClient + P/Invoke）找到真实签到按钮，移动鼠标并发送真实按下/抬起事件，随后恢复原鼠标位置；
-  5. 轮询只读状态确认 `done` 后，完全退出豆包进程树（`taskkill /PID ... /T /F`），返回签到结果；
+  5. 轮询只读状态确认 `done` 后，完全退出豆包进程树（PowerShell `Stop-Process` 结束全部 `Doubao.exe`），返回签到结果；
   6. 超时/取消时清理子进程；状态无法确认返回 `unconfirmed`。
 - 限制：仅 Windows 本地交互式桌面；客户端 UI 文案/结构变化可能影响按钮查找；成功关闭客户端时需考虑用户原本已打开豆包的场景（可通过设置控制）。
 
@@ -73,12 +73,12 @@ Antumi 已合入原生豆包账号卡片（登录态、余额、只读签到状�
 - `access.network: ["https://www.doubao.com"]`。
 - `access.files`：只读 `~/AppData/Local/doubao_cli/doubao-cli-pc-login`、`~/AppData/Local/Doubao`（按实际使用精简）。
 - `access.processes`：
-  - 协议版：`powershell.exe` 等实际调用的程序；
-  - 点击版：`powershell.exe`、`reg.exe`、`taskkill.exe`、`Doubao.exe`。
+  - 协议版：`powershell.exe`、`reg.exe`；
+  - 点击版：`powershell.exe`、`reg.exe`、`Doubao.exe`（退出进程使用 PowerShell `Stop-Process`）。
 - `env`：`LOCALAPPDATA`、`USERPROFILE`、`APPDATA`、`SystemRoot`（按实际使用精简）。
 
-## 待确认
+## 实现后的约定
 
-- 纯协议版是否需要投入实现（市场审核与风控风险）；点击版优先实现并验证。
-- 点击版成功后是否总是关闭用户原有的豆包客户端。
-- 是否需要额外的每日定时自动触发（默认不做；官方 `checkins` 机制是用户点击触发）。
+- 两个版本均已实现，行为与边界见 `docs/IMPLEMENTATION.md`。
+- 成功后点击版会完全退出所有 `Doubao.exe` 进程（包括用户原本打开的豆包；按此前需求）。
+- 官方 `checkins` 机制是用户点击触发，不做额外的每日定时自动提交（除非后续单独确认）。

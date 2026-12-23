@@ -33,4 +33,10 @@ npm run check   # 对两个插件分别执行 typecheck、测试、构建
 
 ## 状态
 
-脚手架已搭建完成：根目录 workspace、两个插件的 `manifest.json` / 构建配置 / 占位 handler 与测试、锁文件和 CI 工作流均已就绪，`npm run check` 通过。完整实现逻辑与兼容方式见 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)，当前 handler 还是占位实现。
+两个插件已实现并通过 `npm run check`（类型检查、单元测试、ZIP 打包）：
+
+- 共享逻辑在 `shared/`（CLI 登录态与 DPAPI、只读请求、动态客户端版本、只读签到状态、额度）；
+- 纯协议版：`plugins/doubao-checkin-protocol/`（桌面端参数与 `biz.pak` 提取、动态指纹、`a_bogus` 签名、`landing/*` 写入链路）；
+- 点击版：`plugins/doubao-checkin-click/`（注册表解析可执行文件、PowerShell UI Automation 查找真实签到按钮与真实鼠标点击、确认后完全退出进程）。
+
+完整实现逻辑、边界处理和兼容方式见 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)。

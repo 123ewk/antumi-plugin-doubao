@@ -18,6 +18,7 @@
     "allowJs": true
   },
   "include": [
-    "src"
+    "src",
+    "../../shared"
   ]
 }

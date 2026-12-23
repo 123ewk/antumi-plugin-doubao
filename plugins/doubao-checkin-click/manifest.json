@@ -56,7 +56,6 @@
     "processes": [
       "powershell.exe",
       "reg.exe",
-      "taskkill.exe",
       "Doubao.exe"
     ]
   },
