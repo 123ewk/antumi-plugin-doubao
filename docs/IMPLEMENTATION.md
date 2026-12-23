@@ -90,6 +90,12 @@ Antumi 主仓库（分支 `feat/doubao-checkin` / `fix/doubao-checkin-app-launch
    - HTTP 401/403 或业务码 `10003/100001/100005/710010101` → 登录失效（需要用户重新 `doubao login`）；
    - 其他 HTTP/网络/解析错误 → 查询失败（`inspect` 返回 `unknown`，消息不包含响应正文）。
 
+#### 关键词变化容错
+
+- 活动组始终使用 `launch` 返回的值，不写死活动组名。
+- 任务优先匹配 `campaign_code = daily_signin`；文案或任务标识变化时，按结构识别带布尔签到状态（`checked_in_today`/`checked_in`/`is_checked_in` 等）的任务块，兼容 `daily_checkin` 包装键改名。
+- 活动存在但任务字段无法识别时返回 `invalid`（宿主显示 `unknown`/“没查到状态”），不误报“无活动”；领取后的响应若形状变化且无法判断是否成功，返回 `unconfirmed` 让宿主复查，不误报失败。
+
 ### 3.5 额度（`quotas.doubao`）
 
 1. 检查 Windows 与 CLI 登录态；没有登录时抛出 `PluginError`（用户可读提示，不带 Cookie）。

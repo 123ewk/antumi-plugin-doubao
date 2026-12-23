@@ -100,6 +100,52 @@ describe('Doubao protocol check-in submission', () => {
     expect(checkinCalls).toBe(1)
   })
 
+  it('treats a changed success response shape as unconfirmed, not a refusal', async () => {
+    let checkinCalls = 0
+    const fetchImpl = vi.fn(async (input: unknown) => {
+      const url = new URL(String(input))
+      if (url.pathname === '/alice/ug/campaign/landing/get') return response({ code: 0, data: { landing_cards: [] } })
+      if (url.pathname === '/alice/ug/campaign/landing/checkin') {
+        checkinCalls += 1
+        return response({ code: 0, data: { checked_now: true } })
+      }
+      return response({ code: 0 })
+    }) as unknown as typeof fetch
+    const outcome = await submitDoubaoProtocolCheckin(session, config, 'group-1', fingerprint, {
+      fetchImpl,
+      sign: async (request) => `${request.url}&a_bogus=signed`
+    })
+    expect(outcome).toEqual({ kind: 'unconfirmed' })
+    expect(checkinCalls).toBe(1)
+  })
+
+  it('reports a definite service refusal as failed and confirmed detail fields with renamed keys', async () => {
+    const refused = vi.fn(async (input: unknown) => {
+      const url = new URL(String(input))
+      if (url.pathname === '/alice/ug/campaign/landing/get') return response({ code: 0, data: { landing_cards: [] } })
+      if (url.pathname === '/alice/ug/campaign/landing/checkin') return response({ code: 710010702, data: null })
+      return response({ code: 0 })
+    }) as unknown as typeof fetch
+    expect(await submitDoubaoProtocolCheckin(session, config, 'group-1', fingerprint, {
+      fetchImpl: refused,
+      sign: async (request) => `${request.url}&a_bogus=signed`
+    })).toEqual({ kind: 'failed', reason: 'refused', serviceCode: 710010702 })
+
+    const renamedDetail = vi.fn(async (input: unknown) => {
+      const url = new URL(String(input))
+      if (url.pathname === '/alice/ug/campaign/landing/get') return response({ code: 0, data: { landing_cards: [] } })
+      if (url.pathname === '/alice/ug/campaign/landing/checkin') return response({ code: 0, data: { checked_in: true } })
+      if (url.pathname === '/alice/ug/campaign/v3/detail/') {
+        return response({ code: 0, data: { tasks: [{ campaign_code: 'daily_checkin_v2', sign_in_state: { checked_in_today: true, streak_days: 6, last_signin_date: '2026-12-23', reward_amount: 200 } }] } })
+      }
+      return response({ code: 0 })
+    }) as unknown as typeof fetch
+    expect(await submitDoubaoProtocolCheckin(session, config, 'group-1', fingerprint, {
+      fetchImpl: renamedDetail,
+      sign: async (request) => `${request.url}&a_bogus=signed`
+    })).toEqual({ kind: 'claimed', streakDays: 6, rewardAmount: 200, lastCheckinDate: '2026-12-23' })
+  })
+
   it('reports a signing failure before any check-in request is sent', async () => {
     const fetchImpl = vi.fn(async (input: unknown) => {
       const url = new URL(String(input))

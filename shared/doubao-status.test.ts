@@ -54,6 +54,35 @@ describe('Doubao read-only check-in status', () => {
     expect(await lookupDoubaoStatus(session, versions, { fetchImpl: fetchNoTask })).toEqual({ active: false, reason: 'no-task' })
   })
 
+  it('keeps matching an active campaign when a task or wrapper keyword is renamed', async () => {
+    const renamedTask = fetchSequence((url) => new URL(url).pathname === '/alice/user/launch'
+      ? response({ code: 0, data: { ug_campaign_info: { campaign_group_code: 'group-dynamic' } } })
+      : response({ code: 0, data: { tasks: [{ campaign_code: 'daily_checkin_v2', daily_checkin: { checked_in_today: false, continuous_days: 4 } }] } }))
+    expect(await lookupDoubaoStatus(session, versions, { fetchImpl: renamedTask })).toMatchObject({ active: true, group: 'group-dynamic', checkedIn: false, streakDays: 4 })
+
+    const renamedWrapper = fetchSequence((url) => new URL(url).pathname === '/alice/user/launch'
+      ? response({ code: 0, data: { ug_campaign_info: { campaign_group_code: 'group-dynamic' } } })
+      : response({ code: 0, data: { tasks: [{ campaign_code: 'sign_in_task', sign_in_state: { is_checked_in: true, streak_days: 5, last_signin_date: '2026-12-22', reward_amount: 200 } }] } }))
+    expect(await lookupDoubaoStatus(session, versions, { fetchImpl: renamedWrapper })).toEqual({ active: true, group: 'group-dynamic', checkedIn: true, streakDays: 5, lastCheckinDate: '2026-12-22', rewardAmount: 200 })
+  })
+
+  it('reports an unreadable answer instead of falsely showing no activity', async () => {
+    const malformedTask = fetchSequence((url) => new URL(url).pathname === '/alice/user/launch'
+      ? response({ code: 0, data: { ug_campaign_info: { campaign_group_code: 'group-dynamic' } } })
+      : response({ code: 0, data: { tasks: [{ campaign_code: 'daily_signin', daily_checkin: { continuous_days: 1 } }] } }))
+    await expect(lookupDoubaoStatus(session, versions, { fetchImpl: malformedTask })).rejects.toMatchObject({ kind: 'invalid' })
+
+    const missingTasks = fetchSequence((url) => new URL(url).pathname === '/alice/user/launch'
+      ? response({ code: 0, data: { ug_campaign_info: { campaign_group_code: 'group-dynamic' } } })
+      : response({ code: 0, data: {} }))
+    await expect(lookupDoubaoStatus(session, versions, { fetchImpl: missingTasks })).rejects.toMatchObject({ kind: 'invalid' })
+
+    const unknownTasks = fetchSequence((url) => new URL(url).pathname === '/alice/user/launch'
+      ? response({ code: 0, data: { ug_campaign_info: { campaign_group_code: 'group-dynamic' } } })
+      : response({ code: 0, data: { tasks: [{ campaign_code: 'other_task', payload: { foo: 1 } }] } }))
+    await expect(lookupDoubaoStatus(session, versions, { fetchImpl: unknownTasks })).rejects.toMatchObject({ kind: 'invalid' })
+  })
+
   it('classifies expired sign-in and HTTP failures', async () => {
     const auth = fetchSequence(() => response({ code: 10003 }))
     await expect(lookupDoubaoStatus(session, versions, { fetchImpl: auth })).rejects.toMatchObject({ kind: 'auth-expired', details: { serviceCode: 10003 } })

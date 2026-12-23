@@ -12,6 +12,7 @@ import type { DoubaoCliSession } from '../../../shared/doubao-auth.js'
 import { DoubaoError, authCodeError, normalizeCode } from '../../../shared/doubao-errors.js'
 import type { DoubaoDesktopConfig } from './desktop-config.js'
 import type { DoubaoFingerprint } from './fingerprint.js'
+import { findDailyCheckin, readDailyCheckin } from '../../../shared/doubao-status.js'
 import { DEFAULT_BDMS_INIT, signDoubaoUrl, type SignDoubaoRequest } from './signer.js'
 
 const LANDING_GET_PATH = '/alice/ug/campaign/landing/get'
@@ -36,14 +37,7 @@ const CheckinData = z.looseObject({
 })
 
 const DetailData = z.looseObject({
-  tasks: z.array(z.looseObject({
-    campaign_code: z.string().optional(),
-    daily_checkin: z.looseObject({
-      continuous_days: z.number().int().nonnegative().optional(),
-      last_checkin_date: z.string().optional(),
-      reward: z.looseObject({ reward_amount: z.number().optional() }).nullish()
-    }).nullish()
-  })).optional()
+  tasks: z.array(z.unknown()).optional()
 })
 
 export type SignUrl = (request: SignDoubaoRequest, options?: { signal?: AbortSignal }) => Promise<string>
@@ -120,7 +114,8 @@ export async function submitDoubaoProtocolCheckin(
     return { kind: 'failed', reason: 'request' }
   }
   const cards = LandingGetData.safeParse(landing.data).data?.landing_cards ?? []
-  const card = cards.find((entry) => entry.task_code === 'daily_signin' || entry.card_code === 'daily_signin')
+  const dailyCard = (entry: (typeof cards)[number]) => [entry.task_code, entry.card_code].some((value) => typeof value === 'string' && /daily.*(sign|check)|sign.?in|check.?in/i.test(value))
+  const card = cards.find((entry) => entry.task_code === 'daily_signin' || entry.card_code === 'daily_signin') ?? cards.find(dailyCard)
   if (card?.card_id) {
     const button = card.buttons?.find((entry) => entry.button_id === 'checkin') ?? card.buttons?.[0]
     try {
@@ -167,8 +162,15 @@ export async function submitDoubaoProtocolCheckin(
   const auth = authCodeError(code)
   if (auth) return { kind: 'auth-expired', submitted: true }
   const data = CheckinData.safeParse(answer.data).data
-  if (code !== 0 || data?.checked_in !== true) {
-    return { kind: 'failed', reason: 'refused', ...(code !== null ? { serviceCode: code } : {}) }
+  // Only a definite refusal is reported as failed. A successful-looking answer whose fields
+  // changed shape is left unconfirmed so the host locks the day and re-inspects instead of
+  // telling the user nothing was accepted when it may have been.
+  if (code !== null && code !== 0) {
+    return { kind: 'failed', reason: 'refused', serviceCode: code }
+  }
+  if (code !== 0 || data?.checked_in === undefined) return { kind: 'unconfirmed' }
+  if (data.checked_in !== true) {
+    return { kind: 'failed', reason: 'refused' }
   }
 
   // Confirm with the read-only detail lookup and pick the service's own receipt fields.
@@ -177,12 +179,15 @@ export async function submitDoubaoProtocolCheckin(
   let rewardAmount = data.reward_amount ?? null
   try {
     const detail = await post(DETAIL_PATH, { campaign_group_code: group })
-    const tasks = DetailData.safeParse(detail.data).data?.tasks ?? []
-    const checkin = tasks.find((entry) => entry.campaign_code === 'daily_signin')?.daily_checkin
-    if (checkin) {
-      if (checkin.continuous_days !== undefined) streakDays = checkin.continuous_days
-      if (checkin.last_checkin_date) lastCheckinDate = checkin.last_checkin_date
-      if (checkin.reward?.reward_amount !== undefined) rewardAmount = checkin.reward.reward_amount
+    const tasks = DetailData.safeParse(detail.data).data?.tasks
+    if (tasks) {
+      const checkin = findDailyCheckin(tasks)
+      if (checkin) {
+        const fields = readDailyCheckin(checkin)
+        if (fields.streakDays !== null) streakDays = fields.streakDays
+        if (fields.lastCheckinDate) lastCheckinDate = fields.lastCheckinDate
+        if (fields.rewardAmount !== null) rewardAmount = fields.rewardAmount
+      }
     }
   } catch {
     // The write was accepted; the host re-inspects after the claim anyway.
