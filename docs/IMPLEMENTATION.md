@@ -101,6 +101,8 @@ Antumi 主仓库（分支 `feat/doubao-checkin` / `fix/doubao-checkin-app-launch
    `subject` 必须是 CLI 登录态的真实 `user_id`（不能写死 `default`、不能是邮箱）；宿主用它在签到前核对当前账号。
 4. 登录失效（401/403 或业务码）→ 抛出 `PluginError` 提示重新 `doubao login`；非 Windows → 抛出不可用提示（宿主显示刷新失败，不影响对话）。
 
+> 部分账号（如企业/组织账号或没有余额的账号）的 `quota/summary` 会返回 `code: 0` 和套餐名，但不带 `quota_remaining_amount` 字段。插件额度协议要求返回 `wallet` 或 `window`，因此这种情况按余额 `0` 返回，避免宿主因读取失败继续保留上一个账号的旧余额。
+
 ## 4. `checkins.daily` 实现逻辑
 
 ### 4.1 `inspect`（只读，≤28 秒）

@@ -84,10 +84,14 @@ describe('Doubao quota reading', () => {
     expect(normalizeBalance('abc')).toBeNull()
   })
 
-  it('fails clearly on expired sign-in and missing balance', async () => {
+  it('fails clearly on expired sign-in and treats an omitted balance as zero', async () => {
     const auth = fetchSequence(() => response({ code: 10003 }))
     await expect(lookupDoubaoQuota(session, { fetchImpl: auth })).rejects.toMatchObject({ kind: 'auth-expired' })
     const empty = fetchSequence(() => response({ code: 0, data: {} }))
-    await expect(lookupDoubaoQuota(session, { fetchImpl: empty })).rejects.toMatchObject({ kind: 'invalid' })
+    expect(await lookupDoubaoQuota(session, { fetchImpl: empty })).toEqual({ balance: '0', plan: null })
+    const planOnly = fetchSequence(() => response({ code: 0, data: { current_subscription: { display: { product_name: '个人订阅', short_name: '免费体验' } } } }))
+    expect(await lookupDoubaoQuota(session, { fetchImpl: planOnly })).toEqual({ balance: '0', plan: '免费体验' })
+    const bad = fetchSequence(() => response({ code: 0, data: { quota_remaining_amount: 'abc' } }))
+    await expect(lookupDoubaoQuota(session, { fetchImpl: bad })).rejects.toMatchObject({ kind: 'invalid' })
   })
 })

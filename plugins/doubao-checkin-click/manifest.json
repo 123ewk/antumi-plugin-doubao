@@ -1,6 +1,6 @@
 {
   "id": "ewk.doubao-checkin-click",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "name": "豆包签到 · 模拟点击版",
   "description": "打开豆包桌面端并模拟真实鼠标点击完成签到，确认后退出客户端，同时显示豆包额度。支持 Antumi 0.23.4-beta.3 及以上（低于 1.0.0），仅 Windows。",
   "translations": {
