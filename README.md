@@ -6,10 +6,12 @@
 
 | 目录 | 插件 ID | 方式 |
 | --- | --- | --- |
-| `plugins/doubao-checkin-protocol` | `ewk.doubao-checkin-protocol` | 纯协议：复用本机豆包 CLI 登录态读取余额与签到状态，签到请求在本地生成签名后直接调用豆包桌面端接口 |
-| `plugins/doubao-checkin-click` | `ewk.doubao-checkin-click` | 启动豆包桌面端，通过 Windows UI 自动化找到真实签到按钮并模拟一次真实鼠标点击；确认成功后完全退出客户端 |
+| `plugins/doubao-checkin-protocol` | `ewk.doubao-checkin-protocol` | **豆包签到 · 纯协议版**：复用本机豆包 CLI 登录态读取余额与签到状态，签到请求在本地生成签名后直接调用豆包桌面端接口 |
+| `plugins/doubao-checkin-click` | `ewk.doubao-checkin-click` | **豆包签到 · 模拟点击版**：启动豆包桌面端，通过 Windows UI 自动化找到真实签到按钮并模拟一次真实鼠标点击；确认成功后完全退出客户端 |
 
-两个插件都只做 Windows；都依赖 Antumi 的插件机制（`contributes.quotas` + `contributes.checkins`，SDK 0.18.0，`engines.antumi: ">=0.23.4-beta.3 <1.0.0"`）。请只安装其中一个，避免底栏出现两份豆包额度和签到。
+两个插件都只支持 Windows；都依赖 Antumi 的插件机制（`contributes.quotas` + `contributes.checkins`，SDK 0.18.0）。
+
+支持的 Antumi 版本：**`>=0.23.4-beta.3 <1.0.0`**（更早的版本不认识插件签到，会拒绝安装）。请只安装其中一个，避免底栏出现两份豆包额度和签到。
 
 ## 设计约定
 

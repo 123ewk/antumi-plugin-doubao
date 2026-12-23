@@ -1,12 +1,12 @@
 {
   "id": "ewk.doubao-checkin-click",
-  "version": "0.1.0",
-  "name": "豆包额度与签到（客户端点击）",
-  "description": "在「设置 → 额度」显示豆包可用额度，点击签到后打开豆包桌面端并模拟一次真实点击，确认成功后退出客户端（仅 Windows）。",
+  "version": "0.1.1",
+  "name": "豆包签到 · 模拟点击版",
+  "description": "打开豆包桌面端并模拟真实鼠标点击完成签到，确认后退出客户端，同时显示豆包额度。支持 Antumi 0.23.4-beta.3 及以上（低于 1.0.0），仅 Windows。",
   "translations": {
     "en": {
-      "name": "Doubao balance and check-in (desktop app)",
-      "description": "Shows your Doubao balance under Usage. Checking in opens the Doubao desktop app, clicks its real check-in button and closes it after confirming (Windows only)."
+      "name": "Doubao check-in · simulated click",
+      "description": "Opens the Doubao desktop app, clicks its real check-in button and closes it after confirming; also shows the Doubao balance. Requires Antumi 0.23.4-beta.3 or later (<1.0.0), Windows only."
     }
   },
   "engines": {
@@ -64,5 +64,8 @@
     "USERPROFILE",
     "APPDATA",
     "SYSTEMROOT"
-  ]
+  ],
+  "icon": {
+    "path": "M7.5 7.5l4.2 10 1.5-4.3 4.3-1.5z M6 1.8l.7 2.4 M4.3 6.7l-2.4-.7 M11.7 3.4l-1.7 1.6 M5 10l-1.6 1.7"
+  }
 }

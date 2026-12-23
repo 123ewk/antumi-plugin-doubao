@@ -1,12 +1,12 @@
 {
   "id": "ewk.doubao-checkin-protocol",
-  "version": "0.1.0",
-  "name": "豆包额度与签到（纯协议）",
-  "description": "在「设置 → 额度」显示豆包可用额度，并在点击签到后通过本机豆包 CLI 登录态完成一次签到（仅 Windows）。",
+  "version": "0.1.1",
+  "name": "豆包签到 · 纯协议版",
+  "description": "不打开客户端，通过本机豆包 CLI 登录态与桌面端签名接口完成签到，同时显示豆包额度。支持 Antumi 0.23.4-beta.3 及以上（低于 1.0.0），仅 Windows。",
   "translations": {
     "en": {
-      "name": "Doubao balance and check-in (protocol)",
-      "description": "Shows your Doubao balance under Usage and claims the daily check-in from the local Doubao CLI sign-in (Windows only)."
+      "name": "Doubao check-in · protocol",
+      "description": "Claims the check-in through the local Doubao CLI sign-in and desktop signing component without opening the app; also shows the Doubao balance. Requires Antumi 0.23.4-beta.3 or later (<1.0.0), Windows only."
     }
   },
   "engines": {
@@ -63,5 +63,8 @@
     "USERPROFILE",
     "APPDATA",
     "SYSTEMROOT"
-  ]
+  ],
+  "icon": {
+    "path": "M6.5 5 3 10l3.5 5 M13.5 5 17 10l-3.5 5 M11.2 4 8.8 16"
+  }
 }
