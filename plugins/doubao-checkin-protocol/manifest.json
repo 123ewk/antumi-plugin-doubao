@@ -1,12 +1,12 @@
 {
   "id": "ewk.doubao-checkin-protocol",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "name": "豆包签到 · 纯协议版",
-  "description": "不打开客户端，通过本机豆包 CLI 登录态与桌面端签名接口完成签到，同时显示豆包额度；可在设置里手动开启每天随机时间自动签到（默认关闭）。支持 Antumi 0.23.4-beta.3 及以上（低于 1.0.0），仅 Windows。风险提示：直接调用豆包非公开接口并本地生成请求签名，接口或客户端更新可能导致失效，也可能触发平台风控，造成签到失败或账号受限；请自行评估风险，担心账号安全建议使用模拟点击版或手动签到。",
+  "description": "不打开客户端，通过本机豆包 CLI 登录态与桌面端签名接口完成签到，同时显示豆包额度。支持 Antumi 0.23.4-beta.3 及以上（低于 1.0.0），仅 Windows。风险提示：直接调用豆包非公开接口并本地生成请求签名，接口或客户端更新可能导致失效，也可能触发平台风控，造成签到失败或账号受限；请自行评估，担心账号安全建议使用模拟点击版或手动签到。定时自动签到默认关闭，开启路径：「设置 → 插件」→ 本插件右侧「⋯」→ 设置 → 定时自动签到。",
   "translations": {
     "en": {
       "name": "Doubao check-in · protocol",
-      "description": "Claims the check-in via the local Doubao CLI sign-in and desktop signing component; also shows the Doubao balance. Optional scheduled auto check-in is off by default. Requires Antumi 0.23.4-beta.3 or later (<1.0.0), Windows only. Risk: it calls Doubao’s non-public endpoints with local signatures; updates may break it or trigger platform risk controls, causing failed check-ins or account restrictions. Use at your own risk; the simulated-click plugin or manual check-in is safer."
+      "description": "Claims the check-in via the local Doubao CLI sign-in and signing component; shows the Doubao balance. Requires Antumi 0.23.4-beta.3 or later (<1.0.0), Windows only. Scheduled auto check-in is off by default; enable it in Settings → Plugins → ⋯ → Settings. Risk: it calls non-public endpoints with local signatures; updates may break it or trigger platform risk controls, causing failed check-ins or account limits. Use at your own risk; prefer the simulated-click plugin or manual check-in."
     }
   },
   "engines": {

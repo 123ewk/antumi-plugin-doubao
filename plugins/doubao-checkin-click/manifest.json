@@ -1,12 +1,12 @@
 {
   "id": "ewk.doubao-checkin-click",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "name": "豆包签到 · 模拟点击版",
-  "description": "打开豆包桌面端并模拟真实鼠标点击完成签到，确认后退出客户端，同时显示豆包额度；可在设置里手动开启每天随机时间自动签到（默认关闭）。支持 Antumi 0.23.4-beta.3 及以上（低于 1.0.0），仅 Windows。",
+  "description": "打开豆包桌面端并模拟真实鼠标点击完成签到，确认后退出客户端，同时显示豆包额度。支持 Antumi 0.23.4-beta.3 及以上（低于 1.0.0），仅 Windows。定时自动签到默认关闭，开启路径：「设置 → 插件」→ 本插件右侧「⋯」→ 设置 → 定时自动签到。",
   "translations": {
     "en": {
       "name": "Doubao check-in · simulated click",
-      "description": "Opens the Doubao desktop app, clicks its real check-in button and closes it after confirming; also shows the Doubao balance. Scheduled auto check-in at a random time each day can be turned on in settings (off by default). Requires Antumi 0.23.4-beta.3 or later (<1.0.0), Windows only."
+      "description": "Opens the Doubao desktop app, clicks its real check-in button and closes it after confirming; also shows the Doubao balance. Requires Antumi 0.23.4-beta.3 or later (<1.0.0), Windows only. Scheduled auto check-in is off by default; enable it in Settings → Plugins → ⋯ → Settings."
     }
   },
   "engines": {
