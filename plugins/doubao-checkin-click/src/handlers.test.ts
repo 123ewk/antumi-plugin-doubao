@@ -6,7 +6,7 @@ import { testPlugin } from '@antumi/plugin-sdk/testing'
 import manifest from '../manifest.json' with { type: 'json' }
 import type { DoubaoCliSession } from '../../../shared/doubao-auth.js'
 import type { DoubaoStatusLookup } from '../../../shared/doubao-status.js'
-import { AUTO_CHECKIN_SLOTS, AUTO_FINE_JITTER_MS, readAutoCheckinState } from './auto-checkin.js'
+import { AUTO_CHECKIN_SLOTS, AUTO_FINE_JITTER_MS, readAutoCheckinState } from '../../../shared/doubao-auto-checkin.js'
 import { createHandlers, type ClickHandlerDeps } from './handlers.js'
 
 const session: DoubaoCliSession = {

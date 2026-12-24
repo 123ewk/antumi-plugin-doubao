@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { PluginManifest } from '@antumi/plugin-sdk'
 import manifest from '../manifest.json' with { type: 'json' }
-import { AUTO_SCHEDULE_DECLARATIONS } from './auto-checkin.js'
+import { AUTO_SCHEDULE_DECLARATIONS } from '../../../shared/doubao-auto-checkin.js'
 import { createHandlers } from './handlers.js'
 
 describe('plugin scaffold', () => {

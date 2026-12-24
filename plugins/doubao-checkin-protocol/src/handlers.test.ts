@@ -1,8 +1,12 @@
-import { describe, expect, it, vi } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { testPlugin } from '@antumi/plugin-sdk/testing'
 import manifest from '../manifest.json' with { type: 'json' }
 import type { DoubaoCliSession } from '../../../shared/doubao-auth.js'
 import type { DoubaoStatusLookup } from '../../../shared/doubao-status.js'
+import { AUTO_CHECKIN_SLOTS, AUTO_FINE_JITTER_MS, readAutoCheckinState } from '../../../shared/doubao-auto-checkin.js'
 import { createHandlers, type ProtocolHandlerDeps } from './handlers.js'
 
 const session: DoubaoCliSession = {
@@ -26,7 +30,12 @@ const config = {
 }
 const fingerprint = { screenWidth: 1920, screenHeight: 1080, hardwareConcurrency: 4, deviceMemoryGiB: 8, platform: 'Win32', language: 'zh-CN', uptimeMs: 1000 }
 
-function plugin(overrides: ProtocolHandlerDeps = {}) {
+const tempDirs: string[] = []
+afterEach(() => { for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
+const tempDataDir = () => { const dir = mkdtempSync(path.join(os.tmpdir(), 'doubao-protocol-auto-')); tempDirs.push(dir); return dir }
+const localTime = (hour: number, minute: number) => new Date(2026, 11, 24, hour, minute, 0, 0).getTime()
+
+function plugin(overrides: ProtocolHandlerDeps = {}, options: { settings?: Record<string, string | boolean>; dataDir?: string } = {}) {
   const deps: ProtocolHandlerDeps = {
     platform: 'win32',
     env: {},
@@ -40,7 +49,7 @@ function plugin(overrides: ProtocolHandlerDeps = {}) {
     submit: async () => ({ kind: 'claimed', streakDays: 2, rewardAmount: 200, lastCheckinDate: '2026-12-23' }),
     ...overrides
   }
-  return testPlugin({ manifest, ...createHandlers(deps) })
+  return testPlugin({ manifest, ...options, ...createHandlers(deps) })
 }
 
 describe('Doubao protocol check-in plugin handlers', () => {
@@ -86,5 +95,93 @@ describe('Doubao protocol check-in plugin handlers', () => {
     expect(await claim({ kind: 'failed', reason: 'refused', serviceCode: 710010702 })).toMatchObject({ state: 'failed', subject: '1000012345' })
     expect(await claim({ kind: 'auth-expired', submitted: true })).toMatchObject({ state: 'failed' })
     expect(await claim({ kind: 'inactive' })).toEqual({ state: 'inactive' })
+  })
+})
+
+describe('protocol scheduled auto check-in', () => {
+  it('does nothing by default when not enabled', async () => {
+    const dataDir = tempDataDir()
+    const readSession = vi.fn(async () => session)
+    const p = plugin({ now: () => localTime(14, 0), readSession }, { dataDir })
+    await p.schedule('afternoon-1400')
+    await p.schedule('afternoon-catchup-late')
+    expect(readSession).not.toHaveBeenCalled()
+    expect(await readAutoCheckinState(dataDir)).toBeNull()
+  })
+
+  it('uses a random afternoon slot, jitter and submits once, then stops later slots', async () => {
+    const dataDir = tempDataDir()
+    let current = localTime(13, 30)
+    const sleep = vi.fn(async () => {})
+    const submit = vi.fn(async () => ({ kind: 'claimed' as const, streakDays: 3, rewardAmount: 200, lastCheckinDate: '2026-12-24' }))
+    const p = plugin({
+      now: () => current,
+      sleep,
+      randomInt: (max) => max === AUTO_CHECKIN_SLOTS.length ? 1 : 1234,
+      submit
+    }, { settings: { autoCheckin: true }, dataDir })
+    await p.schedule('afternoon-1330')
+    expect(submit).not.toHaveBeenCalled()
+    expect(await readAutoCheckinState(dataDir)).toMatchObject({ day: '2026-12-24', targetMinute: 14 * 60 })
+    current = localTime(14, 0)
+    await p.schedule('afternoon-1400')
+    expect(submit).toHaveBeenCalledTimes(1)
+    expect((submit.mock.calls[0] as unknown[] | undefined)?.[2]).toBe('group-1')
+    expect(sleep).toHaveBeenCalledWith(1234)
+    expect(await readAutoCheckinState(dataDir)).toMatchObject({ result: 'done' })
+    await p.schedule('afternoon-1430')
+    expect(submit).toHaveBeenCalledTimes(1)
+  })
+
+  it('catches up once after 15:30 when the afternoon window was missed', async () => {
+    const dataDir = tempDataDir()
+    const submit = vi.fn(async () => ({ kind: 'claimed' as const, streakDays: 1, rewardAmount: 200, lastCheckinDate: '2026-12-24' }))
+    const p = plugin({ now: () => localTime(16, 10), submit }, { settings: { autoCheckin: true }, dataDir })
+    await p.schedule('afternoon-catchup-late')
+    expect(submit).toHaveBeenCalledTimes(1)
+    expect(await readAutoCheckinState(dataDir)).toMatchObject({ result: 'done' })
+    await p.schedule('afternoon-catchup-end')
+    expect(submit).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops for the day after an explicit failure, unconfirmed result, inactive or already done', async () => {
+    for (const [outcome, expected] of [
+      [{ kind: 'failed', reason: 'refused', serviceCode: 710010702 }, 'failed'],
+      [{ kind: 'unconfirmed' }, 'unconfirmed'],
+      [{ kind: 'inactive' }, 'inactive']
+    ] as const) {
+      const dataDir = tempDataDir()
+      const submit = vi.fn(async () => outcome as never)
+      const p = plugin({ now: () => localTime(14, 0), submit, randomInt: () => 1 }, { settings: { autoCheckin: true }, dataDir })
+      await p.schedule('afternoon-1400')
+      expect(submit).toHaveBeenCalledTimes(1)
+      expect(await readAutoCheckinState(dataDir)).toMatchObject({ result: expected })
+      await p.schedule('afternoon-1430')
+      expect(submit).toHaveBeenCalledTimes(1)
+    }
+    const inactiveDir = tempDataDir()
+    const submit = vi.fn()
+    const inactive = plugin({ now: () => localTime(14, 0), lookupStatus: async () => ({ active: false, reason: 'no-task' }), submit, randomInt: () => 1 }, { settings: { autoCheckin: true }, dataDir: inactiveDir })
+    await inactive.schedule('afternoon-1400')
+    expect(submit).not.toHaveBeenCalled()
+    expect(await readAutoCheckinState(inactiveDir)).toMatchObject({ result: 'inactive' })
+  })
+
+  it('does not mark the day attempted when desktop config is unavailable, so a later slot can still retry', async () => {
+    const dataDir = tempDataDir()
+    let configReady = false
+    const submit = vi.fn(async () => ({ kind: 'claimed' as const, streakDays: 1, rewardAmount: 200, lastCheckinDate: '2026-12-24' }))
+    const p = plugin({
+      now: () => localTime(14, 0),
+      randomInt: () => 1,
+      resolveDesktop: async () => configReady ? config : null,
+      submit
+    }, { settings: { autoCheckin: true }, dataDir })
+    await p.schedule('afternoon-1400')
+    expect(submit).not.toHaveBeenCalled()
+    expect((await readAutoCheckinState(dataDir))?.result).toBeUndefined()
+    configReady = true
+    await p.schedule('afternoon-1430')
+    expect(submit).toHaveBeenCalledTimes(1)
   })
 })

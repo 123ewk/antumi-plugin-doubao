@@ -1,10 +1,21 @@
-import { PluginError, pickText, type PluginCallFields, type PluginCheckins, type PluginQuotas } from '@antumi/plugin-sdk'
+import { randomInt } from 'node:crypto'
+import { PluginError, pickText, type PluginCallFields, type PluginCheckins, type PluginQuotas, type PluginSchedules } from '@antumi/plugin-sdk'
 import { pluginHome, readDoubaoCliSession, type DoubaoCliSession } from '../../../shared/doubao-auth.js'
 import { resolveDoubaoClientVersions, type DoubaoClientVersions } from '../../../shared/doubao-client-versions.js'
 import { DoubaoError } from '../../../shared/doubao-errors.js'
 import { lookupDoubaoQuota } from '../../../shared/doubao-quota.js'
 import { lookupDoubaoStatus, serviceDayOf, type DoubaoStatusDeps, type DoubaoStatusLookup } from '../../../shared/doubao-status.js'
 import { shanghaiDay } from '../../../shared/doubao-time.js'
+import {
+  AUTO_CATCHUP_SCHEDULES,
+  AUTO_CHECKIN_SLOTS,
+  AUTO_FINE_JITTER_MS,
+  AUTO_WINDOW_END_MINUTE,
+  localDateKey,
+  readAutoCheckinState,
+  writeAutoCheckinState,
+  type AutoCheckinState
+} from '../../../shared/doubao-auto-checkin.js'
 import { resolveDoubaoDesktopConfig, type DoubaoDesktopConfig } from './desktop-config.js'
 import { collectFingerprint, type DoubaoFingerprint } from './fingerprint.js'
 import { submitDoubaoProtocolCheckin, type SignUrl } from './doubao-protocol-checkin.js'
@@ -23,6 +34,8 @@ export type ProtocolHandlerDeps = {
   submit?: typeof submitDoubaoProtocolCheckin
   fetchImpl?: typeof fetch
   sign?: SignUrl
+  sleep?: (ms: number) => Promise<void>
+  randomInt?: (maxExclusive: number) => number
 }
 
 function text(context: Pick<PluginCallFields, 'locale'>, zh: string, en: string): string {
@@ -34,7 +47,9 @@ function errorDetail(error: DoubaoError): string {
   return code !== undefined ? `（错误码 ${code}）` : ''
 }
 
-export function createHandlers(deps: ProtocolHandlerDeps = {}): { quotas: PluginQuotas; checkins: PluginCheckins } {
+const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+export function createHandlers(deps: ProtocolHandlerDeps = {}): { quotas: PluginQuotas; checkins: PluginCheckins; schedules: PluginSchedules } {
   const platform = deps.platform ?? process.platform
   const env = deps.env ?? process.env
   const home = deps.home ?? pluginHome(env)
@@ -46,6 +61,8 @@ export function createHandlers(deps: ProtocolHandlerDeps = {}): { quotas: Plugin
   const readStatus = deps.lookupStatus ?? lookupDoubaoStatus
   const readQuota = deps.lookupQuota ?? lookupDoubaoQuota
   const submit = deps.submit ?? submitDoubaoProtocolCheckin
+  const sleep = deps.sleep ?? defaultSleep
+  const nextRandomInt = deps.randomInt ?? ((maxExclusive: number) => randomInt(maxExclusive))
 
   const quotaError = (error: unknown, context: PluginCallFields): PluginError => {
     if (error instanceof DoubaoError) {
@@ -55,6 +72,80 @@ export function createHandlers(deps: ProtocolHandlerDeps = {}): { quotas: Plugin
     }
     return new PluginError(text(context, '读取豆包额度失败，请稍后再试', 'Could not read the Doubao balance — try again later'))
   }
+
+  const runAutoCheckin = async (context: PluginCallFields, inWindow: boolean): Promise<void> => {
+    if (platform !== 'win32' || context.settings.autoCheckin !== true || context.signal.aborted) return
+    const dataDir = context.dataDir
+    const current = now()
+    const session = await readSession().catch(() => null)
+    if (!session || session === 'unsupported-sign-in') return
+    const day = localDateKey(current)
+    const local = new Date(current)
+    const localMinute = local.getHours() * 60 + local.getMinutes()
+    let state = await readAutoCheckinState(dataDir).catch(() => null)
+    const save = (next: AutoCheckinState) => writeAutoCheckinState(dataDir, next).then(() => true, () => false)
+    if (!state || state.day !== day || state.subject !== session.userId) {
+      let targetMinute = localMinute
+      if (inWindow) {
+        const slot = AUTO_CHECKIN_SLOTS[nextRandomInt(AUTO_CHECKIN_SLOTS.length)]
+        if (!slot) return
+        targetMinute = slot.hour * 60 + slot.minute
+      }
+      state = { version: 1, day, subject: session.userId, targetMinute }
+      if (!(await save(state))) return
+    }
+    if (state.result) return
+    if (inWindow) {
+      if (localMinute < state.targetMinute || localMinute > AUTO_WINDOW_END_MINUTE) return
+    } else if (localMinute <= AUTO_WINDOW_END_MINUTE) {
+      return
+    }
+    const versions = await resolveVersions().catch(() => null)
+    if (!versions || context.signal.aborted) return
+    let status: DoubaoStatusLookup
+    try {
+      status = await readStatus(session, versions, { signal: context.signal, fetchImpl: deps.fetchImpl })
+    } catch {
+      return
+    }
+    if (!status.active || status.checkedIn) {
+      await save({ ...state, attemptedAt: current, result: status.active ? 'done' : 'inactive' })
+      return
+    }
+    const config = await resolveDesktop().catch(() => null)
+    if (!config) return
+    const fingerprint = await readFingerprint().catch(() => null)
+    if (!fingerprint || context.signal.aborted) return
+    const attempted: AutoCheckinState = { ...state, attemptedAt: current, result: 'attempted' }
+    if (!(await save(attempted))) return
+    const delay = inWindow ? nextRandomInt(AUTO_FINE_JITTER_MS + 1) : 0
+    if (delay > 0) await sleep(delay)
+    if (context.signal.aborted) return
+    const finish = async (result: NonNullable<AutoCheckinState['result']>) => { await save({ ...attempted, result }) }
+    let outcome: Awaited<ReturnType<typeof submit>>
+    try {
+      outcome = await submit(session, config, status.group, fingerprint, {
+        signal: context.signal,
+        fetchImpl: deps.fetchImpl,
+        ...(deps.sign ? { sign: deps.sign } : {})
+      })
+    } catch {
+      await finish('unconfirmed')
+      return
+    }
+    if (outcome.kind === 'claimed' || outcome.kind === 'done') await finish('done')
+    else if (outcome.kind === 'inactive') await finish('inactive')
+    else if (outcome.kind === 'unconfirmed') await finish('unconfirmed')
+    else await finish('failed')
+  }
+  const scheduleHandler = (inWindow: boolean) => async (context: PluginCallFields): Promise<void> => {
+    // A scheduled run is best-effort: expected failures must not trip Antumi's consecutive-failure pause.
+    try { await runAutoCheckin(context, inWindow) } catch { /* recorded state or skipped; background schedule has no user-facing error */ }
+  }
+  const schedules: PluginSchedules = Object.fromEntries([
+    ...AUTO_CHECKIN_SLOTS.map((slot) => [slot.id, scheduleHandler(true)]),
+    ...AUTO_CATCHUP_SCHEDULES.map((slot) => [slot.id, scheduleHandler(false)])
+  ])
 
   return {
     quotas: {
@@ -183,6 +274,7 @@ export function createHandlers(deps: ProtocolHandlerDeps = {}): { quotas: Plugin
           }
         }
       }
-    }
+    },
+    schedules
   }
 }

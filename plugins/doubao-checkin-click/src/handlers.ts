@@ -22,7 +22,7 @@ import {
   readAutoCheckinState,
   writeAutoCheckinState,
   type AutoCheckinState
-} from './auto-checkin.js'
+} from '../../../shared/doubao-auto-checkin.js'
 
 export type ClickHandlerDeps = {
   platform?: NodeJS.Platform
