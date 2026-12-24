@@ -1,4 +1,5 @@
-import { PluginError, pickText, type PluginCallFields, type PluginCheckins, type PluginQuotas } from '@antumi/plugin-sdk'
+import { randomInt } from 'node:crypto'
+import { PluginError, pickText, type PluginCallFields, type PluginCheckins, type PluginQuotas, type PluginSchedules } from '@antumi/plugin-sdk'
 import { pluginHome, readDoubaoCliSession, type DoubaoCliSession } from '../../../shared/doubao-auth.js'
 import { resolveDoubaoClientVersions, type DoubaoClientVersions } from '../../../shared/doubao-client-versions.js'
 import { DoubaoError } from '../../../shared/doubao-errors.js'
@@ -13,6 +14,15 @@ import {
   resolveInstalledExecutable,
   type ClickAppDeps
 } from './app.js'
+import {
+  AUTO_CATCHUP_SCHEDULES,
+  AUTO_CHECKIN_SLOTS,
+  AUTO_FINE_JITTER_MS,
+  AUTO_WINDOW_END_MINUTE,
+  readAutoCheckinState,
+  writeAutoCheckinState,
+  type AutoCheckinState
+} from './auto-checkin.js'
 
 export type ClickHandlerDeps = {
   platform?: NodeJS.Platform
@@ -29,6 +39,7 @@ export type ClickHandlerDeps = {
   closeApp?: () => Promise<boolean>
   fetchImpl?: typeof fetch
   sleep?: (ms: number) => Promise<void>
+  randomInt?: (maxExclusive: number) => number
 }
 
 function text(context: Pick<PluginCallFields, 'locale'>, zh: string, en: string): string {
@@ -49,14 +60,22 @@ function receiverFields(status: DoubaoStatusLookup, subject: string) {
   }
 }
 
+function localDateKey(time: number): string {
+  const date = new Date(time)
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${date.getFullYear()}-${month}-${day}`
+}
+
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
-export function createHandlers(deps: ClickHandlerDeps = {}): { quotas: PluginQuotas; checkins: PluginCheckins } {
+export function createHandlers(deps: ClickHandlerDeps = {}): { quotas: PluginQuotas; checkins: PluginCheckins; schedules: PluginSchedules } {
   const platform = deps.platform ?? process.platform
   const env = deps.env ?? process.env
   const home = deps.home ?? pluginHome(env)
   const now = deps.now ?? Date.now
   const sleep = deps.sleep ?? defaultSleep
+  const nextRandomInt = deps.randomInt ?? ((maxExclusive: number) => randomInt(maxExclusive))
   const appDeps: ClickAppDeps = { platform, env }
   const readSession = deps.readSession ?? (() => readDoubaoCliSession({ platform, env, home }))
   const resolveVersions = deps.resolveVersions ?? (() => resolveDoubaoClientVersions({ platform, env, home }))
@@ -79,13 +98,13 @@ export function createHandlers(deps: ClickHandlerDeps = {}): { quotas: PluginQuo
   const confirmAfterClick = async (
     session: DoubaoCliSession,
     versions: DoubaoClientVersions,
-    context: PluginCallFields
+    signal: AbortSignal
   ): Promise<DoubaoStatusLookup | null> => {
     for (let attempt = 0; attempt < 12; attempt++) {
       await sleep(attempt === 0 ? 700 : 1200)
-      if (context.signal.aborted) return null
+      if (signal.aborted) return null
       try {
-        const status = await readStatus(session, versions, { signal: context.signal, fetchImpl: deps.fetchImpl, timeoutMs: 8000 })
+        const status = await readStatus(session, versions, { signal, fetchImpl: deps.fetchImpl, timeoutMs: 8000 })
         if (status.active && status.checkedIn) return status
         if (!status.active) return null
       } catch {
@@ -106,6 +125,83 @@ export function createHandlers(deps: ClickHandlerDeps = {}): { quotas: PluginQuo
       default: return text(context, '自动点击签到失败，未确认结果', 'Could not click check-in automatically; the result is unconfirmed')
     }
   }
+
+  const runAutoCheckin = async (context: PluginCallFields, inWindow: boolean): Promise<void> => {
+    if (platform !== 'win32' || context.settings.autoCheckin !== true || context.signal.aborted) return
+    const dataDir = context.dataDir
+    const current = now()
+    const session = await readSession().catch(() => null)
+    if (!session || session === 'unsupported-sign-in') return
+    const day = localDateKey(current)
+    const local = new Date(current)
+    const localMinute = local.getHours() * 60 + local.getMinutes()
+    let state = await readAutoCheckinState(dataDir).catch(() => null)
+    const save = (next: AutoCheckinState) => writeAutoCheckinState(dataDir, next).then(() => true, () => false)
+    if (!state || state.day !== day || state.subject !== session.userId) {
+      let targetMinute = localMinute
+      if (inWindow) {
+        const slot = AUTO_CHECKIN_SLOTS[nextRandomInt(AUTO_CHECKIN_SLOTS.length)]
+        if (!slot) return
+        targetMinute = slot.hour * 60 + slot.minute
+      }
+      state = { version: 1, day, subject: session.userId, targetMinute }
+      if (!(await save(state))) return
+    }
+    if (state.result) return
+    if (inWindow) {
+      if (localMinute < state.targetMinute || localMinute > AUTO_WINDOW_END_MINUTE) return
+    } else if (localMinute <= AUTO_WINDOW_END_MINUTE) {
+      return
+    }
+    const versions = await resolveVersions().catch(() => null)
+    if (!versions || context.signal.aborted) return
+    let status: DoubaoStatusLookup
+    try {
+      status = await readStatus(session, versions, { signal: context.signal, fetchImpl: deps.fetchImpl })
+    } catch {
+      return
+    }
+    if (!status.active || status.checkedIn) {
+      await save({ ...state, attemptedAt: current, result: status.active ? 'done' : 'inactive' })
+      return
+    }
+    const executable = await resolveExecutable().catch(() => null)
+    if (!executable) return
+    const processes = await listProcesses(context.signal).catch(() => null)
+    if (processes === null || hasRunningWithoutAccessibility(processes) || context.signal.aborted) return
+    const attempted: AutoCheckinState = { ...state, attemptedAt: current, result: 'attempted' }
+    if (!(await save(attempted))) return
+    const delay = inWindow ? nextRandomInt(AUTO_FINE_JITTER_MS + 1) : 0
+    if (delay > 0) await sleep(delay)
+    if (context.signal.aborted) return
+    const finish = async (result: NonNullable<AutoCheckinState['result']>) => { await save({ ...attempted, result }) }
+    const clicked = await clickButton(executable, context.signal).catch(() => ({ ok: false as const, code: 'automation-failed' }))
+    if (!clicked.ok) {
+      if (clicked.code === 'already-checked-in') {
+        const confirm = await confirmAfterClick(session, versions, context.signal)
+        await closeApp().catch(() => false)
+        await finish(confirm?.active && confirm.checkedIn ? 'done' : 'unconfirmed')
+        return
+      }
+      await finish(clicked.code === 'automation-failed' ? 'unconfirmed' : 'failed')
+      return
+    }
+    const confirmed = await confirmAfterClick(session, versions, context.signal)
+    if (!confirmed) {
+      await finish('unconfirmed')
+      return
+    }
+    await closeApp().catch(() => false)
+    await finish(confirmed.active ? 'done' : 'inactive')
+  }
+  const scheduleHandler = (inWindow: boolean) => async (context: PluginCallFields): Promise<void> => {
+    // A scheduled run is best-effort: expected failures must not trip Antumi's consecutive-failure pause.
+    try { await runAutoCheckin(context, inWindow) } catch { /* recorded state or skipped; background schedule has no user-facing error */ }
+  }
+  const schedules: PluginSchedules = Object.fromEntries([
+    ...AUTO_CHECKIN_SLOTS.map((slot) => [slot.id, scheduleHandler(true)]),
+    ...AUTO_CATCHUP_SCHEDULES.map((slot) => [slot.id, scheduleHandler(false)])
+  ])
 
   return {
     quotas: {
@@ -207,7 +303,7 @@ export function createHandlers(deps: ClickHandlerDeps = {}): { quotas: PluginQuo
           const clicked = await clickButton(executable, context.signal).catch(() => ({ ok: false as const, code: 'automation-failed' }))
           if (!clicked.ok) {
             if (clicked.code === 'already-checked-in') {
-              const confirm = await confirmAfterClick(session, versions, context)
+              const confirm = await confirmAfterClick(session, versions, context.signal)
               await closeApp().catch(() => false)
               if (confirm?.active && confirm.checkedIn) {
                 return {
@@ -226,7 +322,7 @@ export function createHandlers(deps: ClickHandlerDeps = {}): { quotas: PluginQuo
             return { state: 'failed', subject: session.userId, message: clickError(clicked.code, context) }
           }
 
-          const confirmed = await confirmAfterClick(session, versions, context)
+          const confirmed = await confirmAfterClick(session, versions, context.signal)
           if (!confirmed) {
             return { state: 'unconfirmed', subject: session.userId, message: text(context, '已点击签到，但暂时未能确认结果，请查看豆包客户端', 'Clicked check-in, but could not confirm the result yet; check the Doubao app') }
           }
@@ -240,6 +336,7 @@ export function createHandlers(deps: ClickHandlerDeps = {}): { quotas: PluginQuo
           }
         }
       }
-    }
+    },
+    schedules
   }
 }

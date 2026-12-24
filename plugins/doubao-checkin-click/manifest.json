@@ -1,12 +1,12 @@
 {
   "id": "ewk.doubao-checkin-click",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "name": "豆包签到 · 模拟点击版",
-  "description": "打开豆包桌面端并模拟真实鼠标点击完成签到，确认后退出客户端，同时显示豆包额度。支持 Antumi 0.23.4-beta.3 及以上（低于 1.0.0），仅 Windows。",
+  "description": "打开豆包桌面端并模拟真实鼠标点击完成签到，确认后退出客户端，同时显示豆包额度；可在设置里手动开启每天随机时间自动签到（默认关闭）。支持 Antumi 0.23.4-beta.3 及以上（低于 1.0.0），仅 Windows。",
   "translations": {
     "en": {
       "name": "Doubao check-in · simulated click",
-      "description": "Opens the Doubao desktop app, clicks its real check-in button and closes it after confirming; also shows the Doubao balance. Requires Antumi 0.23.4-beta.3 or later (<1.0.0), Windows only."
+      "description": "Opens the Doubao desktop app, clicks its real check-in button and closes it after confirming; also shows the Doubao balance. Scheduled auto check-in at a random time each day can be turned on in settings (off by default). Requires Antumi 0.23.4-beta.3 or later (<1.0.0), Windows only."
     }
   },
   "engines": {
@@ -31,6 +31,56 @@
           "quota": "doubao"
         },
         "timeZone": "Asia/Shanghai"
+      }
+    ],
+    "settings": [
+      {
+        "key": "autoCheckin",
+        "type": "boolean",
+        "label": "定时自动签到",
+        "hint": "默认关闭。开启后，每天在 13:30–15:30 之间随机选一个时间自动打开豆包并点击签到一次；如果错过这个时段，当天打开 Antumi 后 10 分钟内补一次。仅在 Antumi 运行时生效；豆包桌面端正由你使用时不会打断。",
+        "required": false,
+        "default": false,
+        "translations": {
+          "en": {
+            "label": "Scheduled auto check-in",
+            "hint": "Off by default. When on, opens Doubao and clicks check-in once a day at a random time between 13:30 and 15:30; if that window is missed, it catches up within 10 minutes after Antumi is opened later that day. Only while Antumi is running, and it does not interrupt a Doubao app you are already using."
+          }
+        }
+      }
+    ],
+    "schedules": [
+      {
+        "id": "afternoon-1330",
+        "cron": "30 13 * * *"
+      },
+      {
+        "id": "afternoon-1400",
+        "cron": "0 14 * * *"
+      },
+      {
+        "id": "afternoon-1430",
+        "cron": "30 14 * * *"
+      },
+      {
+        "id": "afternoon-1500",
+        "cron": "0 15 * * *"
+      },
+      {
+        "id": "afternoon-1530",
+        "cron": "30 15 * * *"
+      },
+      {
+        "id": "afternoon-catchup-early",
+        "cron": "40,50 15 * * *"
+      },
+      {
+        "id": "afternoon-catchup-late",
+        "cron": "*/10 16-23 * * *"
+      },
+      {
+        "id": "afternoon-catchup-end",
+        "cron": "55 23 * * *"
       }
     ]
   },

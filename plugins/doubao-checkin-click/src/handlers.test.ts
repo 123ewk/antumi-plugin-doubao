@@ -1,8 +1,12 @@
-import { describe, expect, it, vi } from 'vitest'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { testPlugin } from '@antumi/plugin-sdk/testing'
 import manifest from '../manifest.json' with { type: 'json' }
 import type { DoubaoCliSession } from '../../../shared/doubao-auth.js'
 import type { DoubaoStatusLookup } from '../../../shared/doubao-status.js'
+import { AUTO_CHECKIN_SLOTS, AUTO_FINE_JITTER_MS, readAutoCheckinState } from './auto-checkin.js'
 import { createHandlers, type ClickHandlerDeps } from './handlers.js'
 
 const session: DoubaoCliSession = {
@@ -16,7 +20,12 @@ const versions = { pcVersion: '3.2.1', runtimeVersion: '7.7.7' }
 const available: DoubaoStatusLookup = { active: true, group: 'group-1', checkedIn: false, streakDays: 1, lastCheckinDate: null, rewardAmount: null }
 const done: DoubaoStatusLookup = { active: true, group: 'group-1', checkedIn: true, streakDays: 2, lastCheckinDate: '2026-12-23', rewardAmount: 200 }
 
-function plugin(overrides: ClickHandlerDeps = {}) {
+const tempDirs: string[] = []
+afterEach(() => { for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
+const tempDataDir = () => { const dir = mkdtempSync(path.join(os.tmpdir(), 'doubao-auto-checkin-')); tempDirs.push(dir); return dir }
+const localTime = (hour: number, minute: number) => new Date(2026, 11, 24, hour, minute, 0, 0).getTime()
+
+function plugin(overrides: ClickHandlerDeps = {}, options: { settings?: Record<string, string | boolean>; dataDir?: string } = {}) {
   const deps: ClickHandlerDeps = {
     platform: 'win32',
     env: {},
@@ -32,7 +41,7 @@ function plugin(overrides: ClickHandlerDeps = {}) {
     closeApp: async () => true,
     ...overrides
   }
-  return testPlugin({ manifest, ...createHandlers(deps) })
+  return testPlugin({ manifest, ...options, ...createHandlers(deps) })
 }
 
 describe('Doubao click check-in plugin handlers', () => {
@@ -94,5 +103,133 @@ describe('Doubao click check-in plugin handlers', () => {
     expect(clickButton).not.toHaveBeenCalled()
     const linux = plugin({ platform: 'linux' })
     expect(await linux.inspectCheckin('daily')).toMatchObject({ state: 'needs_action' })
+  })
+})
+
+describe('scheduled auto check-in', () => {
+  it('does nothing by default when the user has not turned it on', async () => {
+    const dataDir = tempDataDir()
+    const readSession = vi.fn(async () => session)
+    const p = plugin({ now: () => localTime(14, 0), readSession }, { dataDir })
+    await p.schedule('afternoon-1400')
+    await p.schedule('afternoon-catchup-late')
+    expect(readSession).not.toHaveBeenCalled()
+    expect(await readAutoCheckinState(dataDir)).toBeNull()
+  })
+
+  it('picks a random afternoon slot, clicks once with jitter, records the day and stops later slots', async () => {
+    const dataDir = tempDataDir()
+    let current = localTime(13, 30)
+    let reads = 0
+    const clickButton = vi.fn(async () => ({ ok: true as const, clicked: true as const }))
+    const closeApp = vi.fn(async () => true)
+    const sleep = vi.fn(async () => {})
+    const p = plugin({
+      now: () => current,
+      readSession: async () => session,
+      resolveVersions: async () => versions,
+      lookupStatus: async () => (++reads <= 1 ? available : done),
+      listProcesses: async () => [],
+      clickButton,
+      closeApp,
+      sleep,
+      randomInt: (max) => max === AUTO_CHECKIN_SLOTS.length ? 1 : 1234
+    }, { settings: { autoCheckin: true }, dataDir })
+    await p.schedule('afternoon-1330')
+    expect(clickButton).not.toHaveBeenCalled()
+    expect(await readAutoCheckinState(dataDir)).toMatchObject({ day: '2026-12-24', targetMinute: 14 * 60 })
+    current = localTime(13, 50)
+    await p.schedule('afternoon-1400')
+    expect(clickButton).not.toHaveBeenCalled()
+    current = localTime(14, 0)
+    await p.schedule('afternoon-1400')
+    expect(clickButton).toHaveBeenCalledTimes(1)
+    expect(closeApp).toHaveBeenCalledTimes(1)
+    expect(sleep).toHaveBeenCalledWith(AUTO_FINE_JITTER_MS >= 1234 ? 1234 : expect.any(Number))
+    expect(await readAutoCheckinState(dataDir)).toMatchObject({ result: 'done' })
+    await p.schedule('afternoon-1430')
+    expect(clickButton).toHaveBeenCalledTimes(1)
+  })
+
+  it('catches up at the first ten-minute trigger after 15:30 when Antumi opens later that day', async () => {
+    const dataDir = tempDataDir()
+    let reads = 0
+    const clickButton = vi.fn(async () => ({ ok: true as const, clicked: true as const }))
+    const p = plugin({
+      now: () => localTime(16, 10),
+      readSession: async () => session,
+      resolveVersions: async () => versions,
+      lookupStatus: async () => (++reads <= 1 ? available : done),
+      listProcesses: async () => [],
+      clickButton,
+      closeApp: async () => true,
+      sleep: async () => {}
+    }, { settings: { autoCheckin: true }, dataDir })
+    await p.schedule('afternoon-catchup-late')
+    expect(clickButton).toHaveBeenCalledTimes(1)
+    expect(await readAutoCheckinState(dataDir)).toMatchObject({ result: 'done' })
+    await p.schedule('afternoon-catchup-end')
+    expect(clickButton).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips an already running normal app and retries at a later slot without marking the day attempted', async () => {
+    const dataDir = tempDataDir()
+    let running = [{ processId: 1, commandLine: '"C:\\Doubao.exe"' }]
+    let checked = false
+    const clickButton = vi.fn(async () => { checked = true; return { ok: true as const, clicked: true as const } })
+    const p = plugin({
+      now: () => localTime(14, 0),
+      readSession: async () => session,
+      resolveVersions: async () => versions,
+      lookupStatus: async () => (checked ? done : available),
+      listProcesses: async () => running,
+      clickButton,
+      closeApp: async () => true,
+      sleep: async () => {},
+      randomInt: (max) => max === AUTO_CHECKIN_SLOTS.length ? 1 : 0
+    }, { settings: { autoCheckin: true }, dataDir })
+    await p.schedule('afternoon-1400')
+    expect(clickButton).not.toHaveBeenCalled()
+    expect(await readAutoCheckinState(dataDir)).toMatchObject({ day: '2026-12-24' })
+    expect((await readAutoCheckinState(dataDir))?.result).toBeUndefined()
+    running = []
+    await p.schedule('afternoon-1430')
+    expect(clickButton).toHaveBeenCalledTimes(1)
+  })
+
+  it('records inactive, done and failed outcomes without retrying them later that day', async () => {
+    const inactiveDir = tempDataDir()
+    const clickButton = vi.fn()
+    const inactive = plugin({
+      now: () => localTime(14, 0),
+      readSession: async () => session,
+      resolveVersions: async () => versions,
+      lookupStatus: async () => ({ active: false, reason: 'no-campaign' }),
+      clickButton,
+      randomInt: () => 1
+    }, { settings: { autoCheckin: true }, dataDir: inactiveDir })
+    await inactive.schedule('afternoon-1400')
+    expect(clickButton).not.toHaveBeenCalled()
+    expect(await readAutoCheckinState(inactiveDir)).toMatchObject({ result: 'inactive' })
+
+    const failedDir = tempDataDir()
+    let reads = 0
+    const failedClick = vi.fn(async () => ({ ok: false as const, code: 'button-not-found' }))
+    const failed = plugin({
+      now: () => localTime(14, 0),
+      readSession: async () => session,
+      resolveVersions: async () => versions,
+      lookupStatus: async () => (++reads <= 1 ? available : done),
+      listProcesses: async () => [],
+      clickButton: failedClick,
+      closeApp: async () => true,
+      sleep: async () => {},
+      randomInt: () => 1
+    }, { settings: { autoCheckin: true }, dataDir: failedDir })
+    await failed.schedule('afternoon-1400')
+    expect(failedClick).toHaveBeenCalledTimes(1)
+    expect(await readAutoCheckinState(failedDir)).toMatchObject({ result: 'failed' })
+    await failed.schedule('afternoon-1430')
+    expect(failedClick).toHaveBeenCalledTimes(1)
   })
 })
