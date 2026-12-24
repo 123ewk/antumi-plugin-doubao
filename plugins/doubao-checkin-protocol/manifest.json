@@ -1,6 +1,6 @@
 {
   "id": "ewk.doubao-checkin-protocol",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "name": "豆包签到 · 纯协议版",
   "description": "不打开客户端，通过本机豆包 CLI 登录态与桌面端签名接口完成签到，同时显示豆包额度；可在设置里手动开启每天随机时间自动签到（默认关闭）。支持 Antumi 0.23.4-beta.3 及以上（低于 1.0.0），仅 Windows。风险提示：直接调用豆包非公开接口并本地生成请求签名，接口或客户端更新可能导致失效，也可能触发平台风控，造成签到失败或账号受限；请自行评估风险，担心账号安全建议使用模拟点击版或手动签到。",
   "translations": {
@@ -38,13 +38,13 @@
         "key": "autoCheckin",
         "type": "boolean",
         "label": "定时自动签到",
-        "hint": "默认关闭。开启后，每天在 13:30–15:30 之间随机选一个时间自动签到一次；如果错过这个时段，当天打开 Antumi 后 10 分钟内补一次。仅在 Antumi 运行时生效；已签到或无活动时不会提交。",
+        "hint": "默认关闭。开启后，每天在 13:30–15:30 之间随机选一个时间自动签到一次；如果错过这个时段，当天打开 Antumi 后 10 分钟内补一次。仅在 Antumi 运行时生效；已签到或无活动时不会提交。如果同时安装了模拟点击版，请只打开其中一个插件的定时自动签到，避免两个版本重复执行。",
         "required": false,
         "default": false,
         "translations": {
           "en": {
             "label": "Scheduled auto check-in",
-            "hint": "Off by default. When on, submits one check-in a day at a random time between 13:30 and 15:30; if that window is missed, it catches up within 10 minutes after Antumi is opened later that day. Only while Antumi is running; it does not submit when already checked in or when there is no activity."
+            "hint": "Off by default. When on, submits one check-in a day at a random time between 13:30 and 15:30; if that window is missed, it catches up within 10 minutes after Antumi is opened later that day. Only while Antumi is running; it does not submit when already checked in or when there is no activity. If both plugins are installed, enable scheduled auto check-in in only one of them."
           }
         }
       }
