@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { testPlugin } from '@antumi/plugin-sdk/testing'
+import { testPlugin, type TestPluginOptions } from '@antumi/plugin-sdk/testing'
 import manifest from '../manifest.json' with { type: 'json' }
 import type { DoubaoCliSession } from '../../../shared/doubao-auth.js'
 import type { DoubaoStatusLookup } from '../../../shared/doubao-status.js'
@@ -35,7 +35,7 @@ afterEach(() => { for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive:
 const tempDataDir = () => { const dir = mkdtempSync(path.join(os.tmpdir(), 'doubao-protocol-auto-')); tempDirs.push(dir); return dir }
 const localTime = (hour: number, minute: number) => new Date(2026, 11, 24, hour, minute, 0, 0).getTime()
 
-function plugin(overrides: ProtocolHandlerDeps = {}, options: { settings?: Record<string, string | boolean>; dataDir?: string } = {}) {
+function plugin(overrides: ProtocolHandlerDeps = {}, options: Pick<TestPluginOptions, 'settings' | 'dataDir' | 'answers'> = {}) {
   const deps: ProtocolHandlerDeps = {
     platform: 'win32',
     env: {},
@@ -49,7 +49,7 @@ function plugin(overrides: ProtocolHandlerDeps = {}, options: { settings?: Recor
     submit: async () => ({ kind: 'claimed', streakDays: 2, rewardAmount: 200, lastCheckinDate: '2026-12-23' }),
     ...overrides
   }
-  return testPlugin({ manifest, ...options, ...createHandlers(deps) })
+  return testPlugin({ manifest, answers: { notify: async () => ({ shown: 1 }), ...options.answers }, ...options, ...createHandlers(deps) })
 }
 
 describe('Doubao protocol check-in plugin handlers', () => {
@@ -147,7 +147,7 @@ describe('protocol scheduled auto check-in', () => {
   it('stops for the day after an explicit failure, unconfirmed result, inactive or already done', async () => {
     for (const [outcome, expected] of [
       [{ kind: 'failed', reason: 'refused', serviceCode: 710010702 }, 'failed'],
-      [{ kind: 'unconfirmed' }, 'unconfirmed'],
+      [{ kind: 'unconfirmed' }, 'failed'],
       [{ kind: 'inactive' }, 'inactive']
     ] as const) {
       const dataDir = tempDataDir()
@@ -184,4 +184,34 @@ describe('protocol scheduled auto check-in', () => {
     await p.schedule('afternoon-1430')
     expect(submit).toHaveBeenCalledTimes(1)
   })
+  it('pauses on a non-login submit failure, notifies, persists across days and resets through the command', async () => {
+    const dataDir = tempDataDir()
+    let current = localTime(14, 0)
+    const submit = vi.fn(async (): Promise<Awaited<ReturnType<typeof import('./doubao-protocol-checkin.js').submitDoubaoProtocolCheckin>>> => ({ kind: 'failed', reason: 'refused', serviceCode: 710010702 }))
+    const p = plugin({ now: () => current, randomInt: () => 1, submit }, { settings: { autoCheckin: true }, dataDir })
+    await p.schedule('afternoon-1400')
+    expect(submit).toHaveBeenCalledTimes(1)
+    expect(await readAutoCheckinState(dataDir)).toMatchObject({ paused: { reason: expect.stringContaining('710010702'), code: 710010702 } })
+    expect(p.calls.some((call) => call.method === 'notify')).toBe(true)
+    current = new Date(2026, 11, 25, 14, 0, 0, 0).getTime()
+    await p.schedule('afternoon-1400')
+    expect(submit).toHaveBeenCalledTimes(1)
+    expect(await p.command('reset-auto-checkin')).toMatchObject({ notice: expect.stringContaining('已清除') })
+    expect((await readAutoCheckinState(dataDir))?.paused).toBeUndefined()
+    submit.mockImplementation(async () => ({ kind: 'claimed' as const, streakDays: 1, rewardAmount: 200, lastCheckinDate: '2026-12-26' }))
+    current = new Date(2026, 11, 26, 14, 0, 0, 0).getTime()
+    await p.schedule('afternoon-1400')
+    expect(submit).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not pause on login expiry', async () => {
+    const dataDir = tempDataDir()
+    const submit = vi.fn(async () => ({ kind: 'auth-expired' as const, submitted: true }))
+    const p = plugin({ now: () => localTime(14, 0), randomInt: () => 1, submit }, { settings: { autoCheckin: true }, dataDir })
+    await p.schedule('afternoon-1400')
+    const state = await readAutoCheckinState(dataDir)
+    expect(state).toMatchObject({ result: 'failed' })
+    expect(state?.paused).toBeUndefined()
+  })
+
 })

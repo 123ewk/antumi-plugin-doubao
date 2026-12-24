@@ -12,5 +12,6 @@ describe('plugin scaffold', () => {
     expect(Object.keys(handlers.checkins)).toEqual((parsed.contributes.checkins ?? []).map((checkin) => checkin.id))
     expect(Object.keys(handlers.schedules)).toEqual((parsed.contributes.schedules ?? []).map((schedule) => schedule.id))
     expect(parsed.contributes.schedules).toEqual(AUTO_SCHEDULE_DECLARATIONS)
+    expect(Object.keys(handlers.commands)).toEqual((parsed.contributes.commands ?? []).map((command) => command.id))
   })
 })

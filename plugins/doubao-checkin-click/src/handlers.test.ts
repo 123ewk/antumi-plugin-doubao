@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { testPlugin } from '@antumi/plugin-sdk/testing'
+import { testPlugin, type TestPluginOptions } from '@antumi/plugin-sdk/testing'
 import manifest from '../manifest.json' with { type: 'json' }
 import type { DoubaoCliSession } from '../../../shared/doubao-auth.js'
 import type { DoubaoStatusLookup } from '../../../shared/doubao-status.js'
@@ -25,7 +25,7 @@ afterEach(() => { for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive:
 const tempDataDir = () => { const dir = mkdtempSync(path.join(os.tmpdir(), 'doubao-auto-checkin-')); tempDirs.push(dir); return dir }
 const localTime = (hour: number, minute: number) => new Date(2026, 11, 24, hour, minute, 0, 0).getTime()
 
-function plugin(overrides: ClickHandlerDeps = {}, options: { settings?: Record<string, string | boolean>; dataDir?: string } = {}) {
+function plugin(overrides: ClickHandlerDeps = {}, options: Pick<TestPluginOptions, 'settings' | 'dataDir' | 'answers'> = {}) {
   const deps: ClickHandlerDeps = {
     platform: 'win32',
     env: {},
@@ -41,7 +41,7 @@ function plugin(overrides: ClickHandlerDeps = {}, options: { settings?: Record<s
     closeApp: async () => true,
     ...overrides
   }
-  return testPlugin({ manifest, ...options, ...createHandlers(deps) })
+  return testPlugin({ manifest, answers: { notify: async () => ({ shown: 1 }), ...options.answers }, ...options, ...createHandlers(deps) })
 }
 
 describe('Doubao click check-in plugin handlers', () => {
@@ -232,4 +232,36 @@ describe('scheduled auto check-in', () => {
     await failed.schedule('afternoon-1430')
     expect(failedClick).toHaveBeenCalledTimes(1)
   })
+  it('pauses after an explicit click failure, notifies, stays paused on later days and resets through the command', async () => {
+    const dataDir = tempDataDir()
+    let current = localTime(14, 0)
+    let checked = false
+    const clickButton = vi.fn(async (): Promise<{ ok: true; clicked: true } | { ok: false; code: string }> => ({ ok: false, code: 'button-not-found' }))
+    const p = plugin({
+      now: () => current,
+      readSession: async () => session,
+      resolveVersions: async () => versions,
+      lookupStatus: async () => (checked ? done : available),
+      listProcesses: async () => [],
+      clickButton,
+      closeApp: async () => true,
+      sleep: async () => {},
+      randomInt: () => 1
+    }, { settings: { autoCheckin: true }, dataDir })
+    await p.schedule('afternoon-1400')
+    expect(clickButton).toHaveBeenCalledTimes(1)
+    expect(await readAutoCheckinState(dataDir)).toMatchObject({ paused: { code: 'button-not-found' } })
+    expect(p.calls.some((call) => call.method === 'notify')).toBe(true)
+    current = new Date(2026, 11, 25, 14, 0, 0, 0).getTime()
+    await p.schedule('afternoon-1400')
+    expect(clickButton).toHaveBeenCalledTimes(1)
+    expect(await p.command('reset-auto-checkin')).toMatchObject({ notice: expect.stringContaining('已清除') })
+    expect((await readAutoCheckinState(dataDir))?.paused).toBeUndefined()
+    checked = false
+    clickButton.mockImplementation(async () => { checked = true; return { ok: true as const, clicked: true as const } })
+    current = new Date(2026, 11, 26, 14, 0, 0, 0).getTime()
+    await p.schedule('afternoon-1400')
+    expect(clickButton).toHaveBeenCalledTimes(2)
+  })
+
 })

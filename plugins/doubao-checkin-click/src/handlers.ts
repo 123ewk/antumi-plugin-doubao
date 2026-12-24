@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto'
-import { PluginError, pickText, type PluginCallFields, type PluginCheckins, type PluginQuotas, type PluginSchedules } from '@antumi/plugin-sdk'
+import { PluginError, pickText, type PluginCallFields, type PluginCheckins, type PluginCommands, type PluginQuotas, type PluginSchedules } from '@antumi/plugin-sdk'
 import { pluginHome, readDoubaoCliSession, type DoubaoCliSession } from '../../../shared/doubao-auth.js'
 import { resolveDoubaoClientVersions, type DoubaoClientVersions } from '../../../shared/doubao-client-versions.js'
 import { DoubaoError } from '../../../shared/doubao-errors.js'
@@ -19,7 +19,9 @@ import {
   AUTO_CHECKIN_SLOTS,
   AUTO_FINE_JITTER_MS,
   AUTO_WINDOW_END_MINUTE,
+  pauseAutoCheckin,
   readAutoCheckinState,
+  resetAutoCheckinPause,
   writeAutoCheckinState,
   type AutoCheckinState
 } from '../../../shared/doubao-auto-checkin.js'
@@ -69,7 +71,7 @@ function localDateKey(time: number): string {
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
-export function createHandlers(deps: ClickHandlerDeps = {}): { quotas: PluginQuotas; checkins: PluginCheckins; schedules: PluginSchedules } {
+export function createHandlers(deps: ClickHandlerDeps = {}): { quotas: PluginQuotas; checkins: PluginCheckins; schedules: PluginSchedules; commands: PluginCommands } {
   const platform = deps.platform ?? process.platform
   const env = deps.env ?? process.env
   const home = deps.home ?? pluginHome(env)
@@ -136,6 +138,7 @@ export function createHandlers(deps: ClickHandlerDeps = {}): { quotas: PluginQuo
     const local = new Date(current)
     const localMinute = local.getHours() * 60 + local.getMinutes()
     let state = await readAutoCheckinState(dataDir).catch(() => null)
+    if (state?.paused) return
     const save = (next: AutoCheckinState) => writeAutoCheckinState(dataDir, next).then(() => true, () => false)
     if (!state || state.day !== day || state.subject !== session.userId) {
       let targetMinute = localMinute
@@ -175,6 +178,11 @@ export function createHandlers(deps: ClickHandlerDeps = {}): { quotas: PluginQuo
     if (delay > 0) await sleep(delay)
     if (context.signal.aborted) return
     const finish = async (result: NonNullable<AutoCheckinState['result']>) => { await save({ ...attempted, result }) }
+    const pause = async (reason: string, code?: string | number) => {
+      const title = text(context, '豆包定时自动签到已暂停', 'Doubao scheduled auto check-in paused')
+      const body = text(context, `原因：${reason}。为避免反复尝试消耗当天领取资格或触发风控，后续定时自动签到已暂停。登录过期不会暂停；修复后可在 Antumi 命令面板运行「重置定时自动签到」恢复。`, `Reason: ${reason}. Scheduled auto check-in is paused to avoid repeated attempts that may use today's eligibility or trigger risk controls. Login expiry does not pause it. After fixing, run "Reset scheduled check-in" in the Antumi command palette to resume.`)
+      await pauseAutoCheckin(context.host, dataDir, attempted, current, reason, code, { title, body })
+    }
     const clicked = await clickButton(executable, context.signal).catch(() => ({ ok: false as const, code: 'automation-failed' }))
     if (!clicked.ok) {
       if (clicked.code === 'already-checked-in') {
@@ -183,12 +191,12 @@ export function createHandlers(deps: ClickHandlerDeps = {}): { quotas: PluginQuo
         await finish(confirm?.active && confirm.checkedIn ? 'done' : 'unconfirmed')
         return
       }
-      await finish(clicked.code === 'automation-failed' ? 'unconfirmed' : 'failed')
+      await pause(clickError(clicked.code, context), clicked.code)
       return
     }
     const confirmed = await confirmAfterClick(session, versions, context.signal)
     if (!confirmed) {
-      await finish('unconfirmed')
+      await pause(text(context, '已点击签到，但暂时未能确认结果', 'Clicked check-in, but could not confirm the result yet'), 'unconfirmed')
       return
     }
     await closeApp().catch(() => false)
@@ -202,6 +210,17 @@ export function createHandlers(deps: ClickHandlerDeps = {}): { quotas: PluginQuo
     ...AUTO_CHECKIN_SLOTS.map((slot) => [slot.id, scheduleHandler(true)]),
     ...AUTO_CATCHUP_SCHEDULES.map((slot) => [slot.id, scheduleHandler(false)])
   ])
+
+  const commands: PluginCommands = {
+    'reset-auto-checkin': async (_args, context) => {
+      const cleared = await resetAutoCheckinPause(context.dataDir).catch(() => false)
+      return {
+        notice: cleared
+          ? text(context, '已清除定时自动签到的暂停状态，后续定时会重新尝试', 'Scheduled auto check-in pause cleared; later runs will try again')
+          : text(context, '定时自动签到当前没有暂停', 'Scheduled auto check-in is not paused')
+      }
+    }
+  }
 
   return {
     quotas: {
@@ -337,6 +356,7 @@ export function createHandlers(deps: ClickHandlerDeps = {}): { quotas: PluginQuo
         }
       }
     },
-    schedules
+    schedules,
+    commands
   }
 }

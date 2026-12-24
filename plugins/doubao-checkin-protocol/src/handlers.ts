@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto'
-import { PluginError, pickText, type PluginCallFields, type PluginCheckins, type PluginQuotas, type PluginSchedules } from '@antumi/plugin-sdk'
+import { PluginError, pickText, type PluginCallFields, type PluginCheckins, type PluginCommands, type PluginQuotas, type PluginSchedules } from '@antumi/plugin-sdk'
 import { pluginHome, readDoubaoCliSession, type DoubaoCliSession } from '../../../shared/doubao-auth.js'
 import { resolveDoubaoClientVersions, type DoubaoClientVersions } from '../../../shared/doubao-client-versions.js'
 import { DoubaoError } from '../../../shared/doubao-errors.js'
@@ -12,7 +12,9 @@ import {
   AUTO_FINE_JITTER_MS,
   AUTO_WINDOW_END_MINUTE,
   localDateKey,
+  pauseAutoCheckin,
   readAutoCheckinState,
+  resetAutoCheckinPause,
   writeAutoCheckinState,
   type AutoCheckinState
 } from '../../../shared/doubao-auto-checkin.js'
@@ -49,7 +51,7 @@ function errorDetail(error: DoubaoError): string {
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
-export function createHandlers(deps: ProtocolHandlerDeps = {}): { quotas: PluginQuotas; checkins: PluginCheckins; schedules: PluginSchedules } {
+export function createHandlers(deps: ProtocolHandlerDeps = {}): { quotas: PluginQuotas; checkins: PluginCheckins; schedules: PluginSchedules; commands: PluginCommands } {
   const platform = deps.platform ?? process.platform
   const env = deps.env ?? process.env
   const home = deps.home ?? pluginHome(env)
@@ -83,6 +85,7 @@ export function createHandlers(deps: ProtocolHandlerDeps = {}): { quotas: Plugin
     const local = new Date(current)
     const localMinute = local.getHours() * 60 + local.getMinutes()
     let state = await readAutoCheckinState(dataDir).catch(() => null)
+    if (state?.paused) return
     const save = (next: AutoCheckinState) => writeAutoCheckinState(dataDir, next).then(() => true, () => false)
     if (!state || state.day !== day || state.subject !== session.userId) {
       let targetMinute = localMinute
@@ -122,6 +125,11 @@ export function createHandlers(deps: ProtocolHandlerDeps = {}): { quotas: Plugin
     if (delay > 0) await sleep(delay)
     if (context.signal.aborted) return
     const finish = async (result: NonNullable<AutoCheckinState['result']>) => { await save({ ...attempted, result }) }
+    const pause = async (reason: string, code?: string | number) => {
+      const title = text(context, '豆包定时自动签到已暂停', 'Doubao scheduled auto check-in paused')
+      const body = text(context, `原因：${reason}。为避免反复尝试消耗当天领取资格或触发风控，后续定时自动签到已暂停。登录过期不会暂停；修复后可在 Antumi 命令面板运行「重置定时自动签到」恢复。`, `Reason: ${reason}. Scheduled auto check-in is paused to avoid repeated attempts that may use today's eligibility or trigger risk controls. Login expiry does not pause it. After fixing, run "Reset scheduled check-in" in the Antumi command palette to resume.`)
+      await pauseAutoCheckin(context.host, dataDir, attempted, current, reason, code, { title, body })
+    }
     let outcome: Awaited<ReturnType<typeof submit>>
     try {
       outcome = await submit(session, config, status.group, fingerprint, {
@@ -130,13 +138,22 @@ export function createHandlers(deps: ProtocolHandlerDeps = {}): { quotas: Plugin
         ...(deps.sign ? { sign: deps.sign } : {})
       })
     } catch {
-      await finish('unconfirmed')
+      await pause(text(context, '签到提交异常，结果未确认', 'The check-in submission failed with an unconfirmed result'), 'unconfirmed')
       return
     }
     if (outcome.kind === 'claimed' || outcome.kind === 'done') await finish('done')
     else if (outcome.kind === 'inactive') await finish('inactive')
-    else if (outcome.kind === 'unconfirmed') await finish('unconfirmed')
-    else await finish('failed')
+    else if (outcome.kind === 'auth-expired') await finish('failed')
+    else if (outcome.kind === 'unconfirmed') await pause(text(context, '签到提交结果未确认', 'The check-in submission result is unconfirmed'), 'unconfirmed')
+    else {
+      const codeNote = outcome.serviceCode !== undefined ? text(context, `（错误码 ${outcome.serviceCode}）`, ` (code ${outcome.serviceCode})`) : ''
+      const reason = outcome.reason === 'request'
+        ? text(context, '无法读取豆包签到活动', 'Could not read the Doubao check-in campaign')
+        : outcome.reason === 'sign'
+          ? text(context, '无法生成豆包请求签名', 'Could not sign the Doubao request')
+          : text(context, `豆包没有接受这次签到${codeNote}`, `Doubao did not accept the check-in${codeNote}`)
+      await pause(reason, outcome.serviceCode ?? outcome.reason)
+    }
   }
   const scheduleHandler = (inWindow: boolean) => async (context: PluginCallFields): Promise<void> => {
     // A scheduled run is best-effort: expected failures must not trip Antumi's consecutive-failure pause.
@@ -146,6 +163,17 @@ export function createHandlers(deps: ProtocolHandlerDeps = {}): { quotas: Plugin
     ...AUTO_CHECKIN_SLOTS.map((slot) => [slot.id, scheduleHandler(true)]),
     ...AUTO_CATCHUP_SCHEDULES.map((slot) => [slot.id, scheduleHandler(false)])
   ])
+
+  const commands: PluginCommands = {
+    'reset-auto-checkin': async (_args, context) => {
+      const cleared = await resetAutoCheckinPause(context.dataDir).catch(() => false)
+      return {
+        notice: cleared
+          ? text(context, '已清除定时自动签到的暂停状态，后续定时会重新尝试', 'Scheduled auto check-in pause cleared; later runs will try again')
+          : text(context, '定时自动签到当前没有暂停', 'Scheduled auto check-in is not paused')
+      }
+    }
+  }
 
   return {
     quotas: {
@@ -275,6 +303,7 @@ export function createHandlers(deps: ProtocolHandlerDeps = {}): { quotas: Plugin
         }
       }
     },
-    schedules
+    schedules,
+    commands
   }
 }

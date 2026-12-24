@@ -35,7 +35,14 @@ const AutoCheckinState = z.object({
   subject: z.string(),
   targetMinute: z.number().int().min(0).max(1439),
   attemptedAt: z.number().optional(),
-  result: z.enum(['attempted', 'done', 'inactive', 'unconfirmed', 'failed']).optional()
+  result: z.enum(['attempted', 'done', 'inactive', 'unconfirmed', 'failed']).optional(),
+  // Set on a non-login failure after an actual attempt. Persists across days until the user
+  // clears it (the reset command, or turning auto check-in off and back on when observed).
+  paused: z.object({
+    at: z.number(),
+    reason: z.string().max(300),
+    code: z.union([z.number(), z.string()]).optional()
+  }).optional()
 })
 export type AutoCheckinState = z.infer<typeof AutoCheckinState>
 
@@ -68,4 +75,35 @@ export async function writeAutoCheckinState(dataDir: string, state: AutoCheckinS
     await rm(temp, { force: true }).catch(() => {})
     throw error
   }
+}
+
+export async function resetAutoCheckinPause(dataDir: string): Promise<boolean> {
+  const state = await readAutoCheckinState(dataDir)
+  if (!state?.paused) return false
+  const { paused: _paused, ...rest } = state
+  await writeAutoCheckinState(dataDir, rest)
+  return true
+}
+
+export type AutoPauseNotice = { title: string; body: string }
+export type AutoNotifyHost = { call(method: 'notify', params: { title: string; body: string }): Promise<unknown> }
+
+// Persist the pause before telling the user, so the next scheduled trigger cannot retry. Notification
+// is best-effort (a headless run has no one to notify) and never throws back into the schedule.
+export async function pauseAutoCheckin(
+  host: AutoNotifyHost,
+  dataDir: string,
+  state: AutoCheckinState,
+  at: number,
+  reason: string,
+  code: number | string | undefined,
+  notice: AutoPauseNotice
+): Promise<void> {
+  const written = await writeAutoCheckinState(dataDir, {
+    ...state,
+    result: 'failed',
+    paused: { at, reason: reason.slice(0, 300), ...(code !== undefined ? { code } : {}) }
+  }).then(() => true, () => false)
+  if (!written) return
+  await host.call('notify', { title: notice.title, body: notice.body.slice(0, 300) }).catch(() => {})
 }
