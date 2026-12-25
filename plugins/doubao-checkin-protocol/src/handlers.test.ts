@@ -5,8 +5,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { testPlugin, type TestPluginOptions } from '@antumi/plugin-sdk/testing'
 import manifest from '../manifest.json' with { type: 'json' }
 import type { DoubaoCliSession } from '../../../shared/doubao-auth.js'
+import { DoubaoError } from '../../../shared/doubao-errors.js'
 import type { DoubaoStatusLookup } from '../../../shared/doubao-status.js'
-import { AUTO_CHECKIN_SLOTS, AUTO_FINE_JITTER_MS, readAutoCheckinState } from '../../../shared/doubao-auto-checkin.js'
+import { AUTO_CHECKIN_SLOTS, AUTO_FINE_JITTER_MS, readAutoCheckinState, writeAutoCheckinState } from '../../../shared/doubao-auto-checkin.js'
 import { createHandlers, type ProtocolHandlerDeps } from './handlers.js'
 
 const session: DoubaoCliSession = {
@@ -60,6 +61,11 @@ describe('Doubao protocol check-in plugin handlers', () => {
     })
     expect(await p.quota('doubao')).toEqual({ subject: '1000012345', plan: '免费体验', wallet: { balance: '9865' } })
     expect(await p.inspectCheckin('daily')).toEqual({ state: 'inactive' })
+  })
+
+  it('reports a failed quota read when the answer has no balance', async () => {
+    const p = plugin({ lookupQuota: async () => { throw new DoubaoError('invalid', '豆包没有返回额度余额') } })
+    await expect(p.quota('doubao')).rejects.toThrow('读取豆包额度失败')
   })
 
   it('asks for the desktop app when versions are unavailable and for login when signed out', async () => {
@@ -133,15 +139,17 @@ describe('protocol scheduled auto check-in', () => {
     expect(submit).toHaveBeenCalledTimes(1)
   })
 
-  it('catches up once after 15:30 when the afternoon window was missed', async () => {
+  it('catches up once at a later hourly trigger after 15:30 when the afternoon window was missed', async () => {
     const dataDir = tempDataDir()
+    const readSession = vi.fn(async () => session)
     const submit = vi.fn(async () => ({ kind: 'claimed' as const, streakDays: 1, rewardAmount: 200, lastCheckinDate: '2026-12-24' }))
-    const p = plugin({ now: () => localTime(16, 10), submit }, { settings: { autoCheckin: true }, dataDir })
+    const p = plugin({ now: () => localTime(16, 10), readSession, submit }, { settings: { autoCheckin: true }, dataDir })
     await p.schedule('afternoon-catchup-late')
     expect(submit).toHaveBeenCalledTimes(1)
     expect(await readAutoCheckinState(dataDir)).toMatchObject({ result: 'done' })
     await p.schedule('afternoon-catchup-end')
     expect(submit).toHaveBeenCalledTimes(1)
+    expect(readSession).toHaveBeenCalledTimes(1)
   })
 
   it('stops for the day after an explicit failure, unconfirmed result, inactive or already done', async () => {
@@ -212,6 +220,35 @@ describe('protocol scheduled auto check-in', () => {
     const state = await readAutoCheckinState(dataDir)
     expect(state).toMatchObject({ result: 'failed' })
     expect(state?.paused).toBeUndefined()
+  })
+
+  it('reads today state before decrypting the CLI session when done or paused', async () => {
+    const doneDir = tempDataDir()
+    await writeAutoCheckinState(doneDir, { version: 1, day: '2026-12-24', subject: '1000012345', targetMinute: 840, result: 'done' })
+    const readDone = vi.fn(async () => session)
+    const donePlugin = plugin({ now: () => localTime(14, 30), readSession: readDone, readActiveUserId: async () => '1000012345' }, { settings: { autoCheckin: true }, dataDir: doneDir })
+    await donePlugin.schedule('afternoon-1430')
+    expect(readDone).not.toHaveBeenCalled()
+
+    const pausedDir = tempDataDir()
+    await writeAutoCheckinState(pausedDir, { version: 1, day: '2026-12-23', subject: '1000012345', targetMinute: 840, paused: { at: 1, reason: 'test' } })
+    const readPaused = vi.fn(async () => session)
+    const pausedPlugin = plugin({ now: () => localTime(14, 30), readSession: readPaused }, { settings: { autoCheckin: true }, dataDir: pausedDir })
+    await pausedPlugin.schedule('afternoon-1430')
+    expect(readPaused).not.toHaveBeenCalled()
+
+    const switchedDir = tempDataDir()
+    await writeAutoCheckinState(switchedDir, { version: 1, day: '2026-12-24', subject: '999', targetMinute: 840, result: 'done' })
+    const submitAfterSwitch = vi.fn(async () => ({ kind: 'claimed' as const, streakDays: 1, rewardAmount: 200, lastCheckinDate: '2026-12-24' }))
+    const switched = plugin({
+      now: () => localTime(14, 0),
+      readActiveUserId: async () => '1000012345',
+      submit: submitAfterSwitch,
+      randomInt: (max) => max === AUTO_CHECKIN_SLOTS.length ? 1 : 0
+    }, { settings: { autoCheckin: true }, dataDir: switchedDir })
+    await switched.schedule('afternoon-1400')
+    expect(submitAfterSwitch).toHaveBeenCalledTimes(1)
+    expect(await readAutoCheckinState(switchedDir)).toMatchObject({ subject: '1000012345', result: 'done' })
   })
 
 })

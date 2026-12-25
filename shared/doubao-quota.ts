@@ -57,9 +57,10 @@ export async function lookupDoubaoQuota(session: DoubaoCliSession, deps: DoubaoQ
   if (!parsed.success) throw new DoubaoError('invalid', '豆包额度回答无法识别')
   const data = parsed.data.data
   const raw = data?.quota_remaining_amount
-  // Some accounts (for example team/subscription accounts) return a plan with no balance field.
-  // The plugin quota contract requires a wallet or a window, so an omitted balance is shown as 0.
-  const balance = raw === undefined ? '0' : normalizeBalance(raw)
+  // Some accounts return a plan with no balance field; treat that as a failed read rather than
+  // showing a misleading zero balance.
+  if (raw === undefined) throw new DoubaoError('invalid', '豆包没有返回额度余额')
+  const balance = normalizeBalance(raw)
   if (balance === null) throw new DoubaoError('invalid', '豆包额度余额格式无法识别')
   const display = data?.current_subscription?.display
   return {

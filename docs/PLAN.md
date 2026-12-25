@@ -39,13 +39,13 @@ Antumi 已合入原生豆包账号卡片（登录态、余额、只读签到状�
 
 ### `doubao-checkin-click`
 
-- `inspect`：只读状态查询，并检测豆包桌面端是否存在/是否可自动化；若客户端正在运行但不是以辅助访问方式启动，返回 `needs_action` 提示先完全退出客户端。
+- `inspect`：只读状态查询，并检测豆包桌面端是否存在/是否可自动化；只要有豆包客户端正在运行（无论是否带辅助访问参数），就返回 `needs_action` 提示先完全退出客户端，避免介入用户正在使用的实例。
 - `claim`：
   1. 核对 `expectedSubject` 与 `expectedDay`，若已 `done` 直接返回 `done`；
   2. 从注册表 `HKCR/HKCU/HKLM\<scheme>\shell\open\command` 动态解析可执行文件路径（不写死安装目录）；
   3. 以 `--force-renderer-accessibility` 启动豆包桌面端，恢复/置前可能隐藏或最小化的主窗口；
   4. 用 PowerShell（UIAutomationClient + P/Invoke）找到真实签到按钮，移动鼠标并发送真实按下/抬起事件，随后恢复原鼠标位置；
-  5. 轮询只读状态确认 `done` 后，完全退出豆包进程树（PowerShell `Stop-Process` 结束全部 `Doubao.exe`），返回签到结果；
+  5. 轮询只读状态确认 `done` 后，只关闭本次由插件启动的豆包进程树（PowerShell 按记录的 PID 及 `ParentProcessId` 结束本次启动的 `Doubao.exe` 及其子进程，不触碰用户其他实例），返回签到结果；
   6. 超时/取消时清理子进程；状态无法确认返回 `unconfirmed`。
 - 限制：仅 Windows 本地交互式桌面；客户端 UI 文案/结构变化可能影响按钮查找；成功关闭客户端时需考虑用户原本已打开豆包的场景（可通过设置控制）。
 

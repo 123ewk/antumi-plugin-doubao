@@ -14,4 +14,18 @@ describe('plugin scaffold', () => {
     expect(parsed.contributes.schedules).toEqual(AUTO_SCHEDULE_DECLARATIONS)
     expect(Object.keys(handlers.commands)).toEqual((parsed.contributes.commands ?? []).map((command) => command.id))
   })
+  it('puts Windows first, explains the foreground and cursor effect and keeps hourly catch-up schedules', () => {
+    expect(manifest.description.startsWith('仅 Windows')).toBe(true)
+    expect(manifest.translations.en.description.startsWith('Windows only')).toBe(true)
+    const setting = manifest.contributes.settings[0]
+    const hint = setting?.hint ?? ''
+    expect(hint).toContain('把豆包窗口置顶并短暂移动鼠标')
+    expect(hint).toContain('从 15:40 开始每小时检查一次')
+    expect(setting?.translations.en.hint).toContain('moves the mouse pointer')
+    const crons = Object.fromEntries(manifest.contributes.schedules.map((schedule) => [schedule.id, schedule.cron]))
+    expect(crons['afternoon-catchup-early']).toBe('40 15 * * *')
+    expect(crons['afternoon-catchup-late']).toBe('0 16-23 * * *')
+    expect(crons['afternoon-catchup-end']).toBe('55 23 * * *')
+    expect(manifest.contributes.schedules).toHaveLength(8)
+  })
 })

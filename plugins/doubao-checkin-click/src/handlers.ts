@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto'
 import { PluginError, pickText, type PluginCallFields, type PluginCheckins, type PluginCommands, type PluginQuotas, type PluginSchedules } from '@antumi/plugin-sdk'
-import { pluginHome, readDoubaoCliSession, type DoubaoCliSession } from '../../../shared/doubao-auth.js'
+import { doubaoCliLoginRoot, pluginHome, readDoubaoCliSession, resolveActiveDoubaoUserId, type DoubaoCliSession } from '../../../shared/doubao-auth.js'
 import { resolveDoubaoClientVersions, type DoubaoClientVersions } from '../../../shared/doubao-client-versions.js'
 import { DoubaoError } from '../../../shared/doubao-errors.js'
 import { lookupDoubaoQuota } from '../../../shared/doubao-quota.js'
@@ -9,16 +9,17 @@ import { shanghaiDay } from '../../../shared/doubao-time.js'
 import {
   clickCheckinButton,
   closeDoubaoApp,
-  hasRunningWithoutAccessibility,
   listDoubaoProcesses,
   resolveInstalledExecutable,
-  type ClickAppDeps
+  type ClickAppDeps,
+  type ClickResult
 } from './app.js'
 import {
   AUTO_CATCHUP_SCHEDULES,
   AUTO_CHECKIN_SLOTS,
   AUTO_FINE_JITTER_MS,
   AUTO_WINDOW_END_MINUTE,
+  localDateKey,
   pauseAutoCheckin,
   readAutoCheckinState,
   resetAutoCheckinPause,
@@ -32,13 +33,14 @@ export type ClickHandlerDeps = {
   home?: string
   now?: () => number
   readSession?: () => Promise<DoubaoCliSession | 'unsupported-sign-in' | null>
+  readActiveUserId?: () => Promise<string | null>
   resolveVersions?: () => Promise<DoubaoClientVersions | null>
   lookupStatus?: (session: DoubaoCliSession, versions: DoubaoClientVersions, deps: DoubaoStatusDeps) => Promise<DoubaoStatusLookup>
   lookupQuota?: typeof lookupDoubaoQuota
   resolveExecutable?: () => Promise<string | null>
   listProcesses?: (signal?: AbortSignal) => Promise<Array<{ processId: number; commandLine: string }>>
-  clickButton?: (executable: string, signal?: AbortSignal) => Promise<{ ok: true; clicked: true } | { ok: false; code: string }>
-  closeApp?: () => Promise<boolean>
+  clickButton?: (executable: string, signal?: AbortSignal) => Promise<ClickResult>
+  closeApp?: (pids: number[]) => Promise<boolean>
   fetchImpl?: typeof fetch
   sleep?: (ms: number) => Promise<void>
   randomInt?: (maxExclusive: number) => number
@@ -62,13 +64,6 @@ function receiverFields(status: DoubaoStatusLookup, subject: string) {
   }
 }
 
-function localDateKey(time: number): string {
-  const date = new Date(time)
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${date.getFullYear()}-${month}-${day}`
-}
-
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 export function createHandlers(deps: ClickHandlerDeps = {}): { quotas: PluginQuotas; checkins: PluginCheckins; schedules: PluginSchedules; commands: PluginCommands } {
@@ -80,13 +75,14 @@ export function createHandlers(deps: ClickHandlerDeps = {}): { quotas: PluginQuo
   const nextRandomInt = deps.randomInt ?? ((maxExclusive: number) => randomInt(maxExclusive))
   const appDeps: ClickAppDeps = { platform, env }
   const readSession = deps.readSession ?? (() => readDoubaoCliSession({ platform, env, home }))
+  const readActiveUserId = deps.readActiveUserId ?? (() => resolveActiveDoubaoUserId(doubaoCliLoginRoot(env, platform, home)))
   const resolveVersions = deps.resolveVersions ?? (() => resolveDoubaoClientVersions({ platform, env, home }))
   const readStatus = deps.lookupStatus ?? lookupDoubaoStatus
   const readQuota = deps.lookupQuota ?? lookupDoubaoQuota
   const resolveExecutable = deps.resolveExecutable ?? (() => resolveInstalledExecutable(appDeps))
   const listProcesses = deps.listProcesses ?? ((signal?: AbortSignal) => listDoubaoProcesses(appDeps, signal))
   const clickButton = deps.clickButton ?? ((executable: string, signal?: AbortSignal) => clickCheckinButton(executable, appDeps, signal))
-  const closeApp = deps.closeApp ?? (() => closeDoubaoApp(appDeps))
+  const closeApp = deps.closeApp ?? ((pids: number[]) => closeDoubaoApp(pids, appDeps))
 
   const quotaError = (error: unknown, context: PluginCallFields): PluginError => {
     if (error instanceof DoubaoError) {
@@ -119,7 +115,9 @@ export function createHandlers(deps: ClickHandlerDeps = {}): { quotas: PluginQuo
   const clickError = (code: string, context: PluginCallFields): string => {
     switch (code) {
       case 'app-missing': return text(context, '没有找到豆包桌面端，未提交', 'The Doubao desktop app was not found; nothing was submitted')
-      case 'accessibility-unavailable': return text(context, '豆包桌面端正在运行但没有开启辅助访问，请先完全退出豆包后重试，未提交', 'Doubao is running without accessibility enabled; quit it completely and try again; nothing was submitted')
+      case 'already-running': return text(context, '豆包桌面端正在运行，请先完全退出后再试，未提交', 'The Doubao desktop app is already running; quit it completely and try again; nothing was submitted')
+      case 'desktop-locked': return text(context, '电脑已锁屏，未提交', 'This computer is locked; nothing was submitted')
+      case 'accessibility-unavailable': return text(context, '豆包桌面端没有开启辅助访问，未提交', 'Doubao is not exposing accessibility; nothing was submitted')
       case 'button-not-found': return text(context, '没有在豆包桌面端里找到签到按钮，未提交', 'The check-in button was not found in Doubao; nothing was submitted')
       case 'launch-timeout':
       case 'window-timeout': return text(context, '豆包桌面端启动或主窗口显示超时，未提交', 'Doubao did not start or show its window in time; nothing was submitted')
@@ -132,13 +130,19 @@ export function createHandlers(deps: ClickHandlerDeps = {}): { quotas: PluginQuo
     if (platform !== 'win32' || context.settings.autoCheckin !== true || context.signal.aborted) return
     const dataDir = context.dataDir
     const current = now()
-    const session = await readSession().catch(() => null)
-    if (!session || session === 'unsupported-sign-in') return
     const day = localDateKey(current)
-    const local = new Date(current)
-    const localMinute = local.getHours() * 60 + local.getMinutes()
+    // Check today's local state before decrypting the CLI sign-in; a completed or paused day must
+    // not pay for DPAPI on every schedule wake-up.
     let state = await readAutoCheckinState(dataDir).catch(() => null)
     if (state?.paused) return
+    if (state?.day === day && state.result) {
+      const activeUserId = await readActiveUserId().catch(() => null)
+      if (activeUserId === null || activeUserId === state.subject) return
+    }
+    const session = await readSession().catch(() => null)
+    if (!session || session === 'unsupported-sign-in') return
+    const local = new Date(current)
+    const localMinute = local.getHours() * 60 + local.getMinutes()
     const save = (next: AutoCheckinState) => writeAutoCheckinState(dataDir, next).then(() => true, () => false)
     if (!state || state.day !== day || state.subject !== session.userId) {
       let targetMinute = localMinute
@@ -171,23 +175,31 @@ export function createHandlers(deps: ClickHandlerDeps = {}): { quotas: PluginQuo
     const executable = await resolveExecutable().catch(() => null)
     if (!executable) return
     const processes = await listProcesses(context.signal).catch(() => null)
-    if (processes === null || hasRunningWithoutAccessibility(processes) || context.signal.aborted) return
+    if (processes === null || processes.length > 0 || context.signal.aborted) return
     const attempted: AutoCheckinState = { ...state, attemptedAt: current, result: 'attempted' }
     if (!(await save(attempted))) return
     const delay = inWindow ? nextRandomInt(AUTO_FINE_JITTER_MS + 1) : 0
     if (delay > 0) await sleep(delay)
     if (context.signal.aborted) return
     const finish = async (result: NonNullable<AutoCheckinState['result']>) => { await save({ ...attempted, result }) }
+    const closeLaunched = async (pids: number[]) => {
+      if (pids.length > 0) await closeApp(pids).catch(() => false)
+    }
     const pause = async (reason: string, code?: string | number) => {
       const title = text(context, '豆包定时自动签到已暂停', 'Doubao scheduled auto check-in paused')
       const body = text(context, `原因：${reason}。为避免反复尝试消耗当天领取资格或触发风控，后续定时自动签到已暂停。登录过期不会暂停；修复后可在 Antumi 命令面板运行「重置定时自动签到」恢复。`, `Reason: ${reason}. Scheduled auto check-in is paused to avoid repeated attempts that may use today's eligibility or trigger risk controls. Login expiry does not pause it. After fixing, run "Reset scheduled check-in" in the Antumi command palette to resume.`)
       await pauseAutoCheckin(context.host, dataDir, attempted, current, reason, code, { title, body })
     }
-    const clicked = await clickButton(executable, context.signal).catch(() => ({ ok: false as const, code: 'automation-failed' }))
+    const clicked = await clickButton(executable, context.signal).catch(() => ({ ok: false as const, code: 'automation-failed', launchedPids: [] }))
     if (!clicked.ok) {
+      await closeLaunched(clicked.launchedPids)
+      if (clicked.code === 'desktop-locked' || clicked.code === 'already-running') {
+        // Environmental skip, not a real attempt: leave the day open for a later trigger.
+        await save(state)
+        return
+      }
       if (clicked.code === 'already-checked-in') {
         const confirm = await confirmAfterClick(session, versions, context.signal)
-        await closeApp().catch(() => false)
         await finish(confirm?.active && confirm.checkedIn ? 'done' : 'unconfirmed')
         return
       }
@@ -195,11 +207,11 @@ export function createHandlers(deps: ClickHandlerDeps = {}): { quotas: PluginQuo
       return
     }
     const confirmed = await confirmAfterClick(session, versions, context.signal)
+    await closeLaunched(clicked.launchedPids)
     if (!confirmed) {
       await pause(text(context, '已点击签到，但暂时未能确认结果', 'Clicked check-in, but could not confirm the result yet'), 'unconfirmed')
       return
     }
-    await closeApp().catch(() => false)
     await finish(confirmed.active ? 'done' : 'inactive')
   }
   const scheduleHandler = (inWindow: boolean) => async (context: PluginCallFields): Promise<void> => {
@@ -264,7 +276,7 @@ export function createHandlers(deps: ClickHandlerDeps = {}): { quotas: PluginQuo
             if (processes === null) {
               return { state: 'unknown', message: text(context, '无法检查豆包桌面端状态，请稍后再试', 'Could not check the Doubao desktop app state; try again later') }
             }
-            if (hasRunningWithoutAccessibility(processes)) {
+            if (processes.length > 0) {
               return { state: 'needs_action', message: text(context, '请先完全退出正在运行的豆包桌面端，再点签到', 'Quit the running Doubao desktop app completely, then try again') }
             }
             return { state: 'available', subject: session.userId, serviceDay, ...(status.streakDays !== null ? { streakDays: status.streakDays } : {}) }
@@ -315,15 +327,18 @@ export function createHandlers(deps: ClickHandlerDeps = {}): { quotas: PluginQuo
           if (processes === null) {
             return { state: 'failed', subject: session.userId, message: text(context, '无法检查豆包桌面端状态，未提交', 'Could not check the Doubao desktop app state; nothing was submitted') }
           }
-          if (hasRunningWithoutAccessibility(processes)) {
+          if (processes.length > 0) {
             return { state: 'failed', subject: session.userId, message: text(context, '豆包桌面端正在运行，请先完全退出后再试，未提交', 'The Doubao desktop app is running; quit it completely and try again; nothing was submitted') }
           }
 
-          const clicked = await clickButton(executable, context.signal).catch(() => ({ ok: false as const, code: 'automation-failed' }))
+          const closeLaunched = async (pids: number[]) => {
+            if (pids.length > 0) await closeApp(pids).catch(() => false)
+          }
+          const clicked = await clickButton(executable, context.signal).catch(() => ({ ok: false as const, code: 'automation-failed', launchedPids: [] }))
           if (!clicked.ok) {
             if (clicked.code === 'already-checked-in') {
               const confirm = await confirmAfterClick(session, versions, context.signal)
-              await closeApp().catch(() => false)
+              await closeLaunched(clicked.launchedPids)
               if (confirm?.active && confirm.checkedIn) {
                 return {
                   state: 'done',
@@ -335,6 +350,7 @@ export function createHandlers(deps: ClickHandlerDeps = {}): { quotas: PluginQuo
               }
               return { state: 'unconfirmed', subject: session.userId }
             }
+            await closeLaunched(clicked.launchedPids)
             if (clicked.code === 'automation-failed') {
               return { state: 'unconfirmed', subject: session.userId, message: clickError(clicked.code, context) }
             }
@@ -342,10 +358,10 @@ export function createHandlers(deps: ClickHandlerDeps = {}): { quotas: PluginQuo
           }
 
           const confirmed = await confirmAfterClick(session, versions, context.signal)
+          await closeLaunched(clicked.launchedPids)
           if (!confirmed) {
             return { state: 'unconfirmed', subject: session.userId, message: text(context, '已点击签到，但暂时未能确认结果，请查看豆包客户端', 'Clicked check-in, but could not confirm the result yet; check the Doubao app') }
           }
-          await closeApp().catch(() => false)
           if (!confirmed.active) return { state: 'inactive' }
           const fields = receiverFields(confirmed, session.userId)
           return {

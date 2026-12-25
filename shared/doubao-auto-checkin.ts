@@ -14,11 +14,11 @@ export const AUTO_CHECKIN_SLOTS = [
 ] as const
 
 // After the afternoon window, Antumi may be opened later the same day. Antumi has no app-start
-// event, so these triggers check every ten minutes after 15:30; the first one after opening runs
-// within ten minutes, and none run again once the day is recorded.
+// event, so these triggers check at 15:40, then once an hour from 16:00 to 23:00, and once at
+// 23:55; none run again once the day is recorded.
 export const AUTO_CATCHUP_SCHEDULES = [
-  { id: 'afternoon-catchup-early', cron: '40,50 15 * * *' },
-  { id: 'afternoon-catchup-late', cron: '*/10 16-23 * * *' },
+  { id: 'afternoon-catchup-early', cron: '40 15 * * *' },
+  { id: 'afternoon-catchup-late', cron: '0 16-23 * * *' },
   { id: 'afternoon-catchup-end', cron: '55 23 * * *' }
 ] as const
 export const AUTO_SCHEDULE_DECLARATIONS = [

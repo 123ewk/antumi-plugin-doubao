@@ -5,8 +5,8 @@ import { windowsPowerShell, windowsSystemExe } from '../../../shared/doubao-auth
 import { DOUBAO_SCHEME } from '../../../shared/doubao-client-versions.js'
 
 // Windows-only helpers for the Doubao desktop app: finding its executable from the registered URL
-// scheme, checking whether an already running copy exposes UI Automation, launching it and clicking
-// the real check-in button with a real mouse event, and fully exiting its process tree.
+// scheme, launching its own copy, clicking the real check-in button with a real mouse event, and
+// closing only the process tree this call launched.
 
 const REG_TIMEOUT_MS = 3_000
 const QUERY_TIMEOUT_MS = 8_000
@@ -120,12 +120,6 @@ export async function listDoubaoProcesses(deps: ClickAppDeps = {}, signal?: Abor
   return parsed.data.processes.map((entry) => ({ processId: entry.ProcessId, commandLine: entry.CommandLine ?? '' }))
 }
 
-export const ACCESSIBILITY_FLAG = '--force-renderer-accessibility'
-
-export function hasRunningWithoutAccessibility(processes: readonly DoubaoProcess[]): boolean {
-  return processes.some((entry) => !entry.commandLine.includes(ACCESSIBILITY_FLAG))
-}
-
 const CLICK_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -145,22 +139,60 @@ public class AntumiDoubaoClick {
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
   [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll", SetLastError=true)] public static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+  [DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr h);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool GetUserObjectInformation(IntPtr h, int index, StringBuilder info, int length, out int needed);
   public struct RECT { public int L, T, R, B; }
   public struct POINT { public int X, Y; }
 }
 "@
 try { [AntumiDoubaoClick]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null } catch { try { [AntumiDoubaoClick]::SetProcessDPIAware() | Out-Null } catch {} }
 
+$script:launchedPids = @()
+
 function Finish($obj) {
+  if (-not $obj.ContainsKey('launchedPids')) { $obj['launchedPids'] = @($script:launchedPids) }
   [Console]::Out.Write(($obj | ConvertTo-Json -Compress))
   exit 0
 }
 
 function Get-MainProcesses {
   @(Get-CimInstance Win32_Process -Filter "Name='Doubao.exe'" | Where-Object { $_.CommandLine -notmatch '--type=' })
+}
+
+function Test-DesktopLocked {
+  $desktop = [AntumiDoubaoClick]::OpenInputDesktop(0, $false, 0x0101)
+  if ($desktop -eq [IntPtr]::Zero) { return $true }
+  try {
+    $name = New-Object System.Text.StringBuilder 256
+    $needed = 0
+    if (-not [AntumiDoubaoClick]::GetUserObjectInformation($desktop, 2, $name, 512, [ref]$needed)) { return $true }
+    return ($name.ToString() -ne 'Default')
+  } finally {
+    [AntumiDoubaoClick]::CloseDesktop($desktop) | Out-Null
+  }
+}
+
+function Test-ClickPointInWindow([IntPtr]$window, [int]$x, [int]$y) {
+  $wr = New-Object AntumiDoubaoClick+RECT
+  if (-not [AntumiDoubaoClick]::GetWindowRect($window, [ref]$wr)) { return $false }
+  if ($x -le $wr.L -or $x -ge $wr.R -or $y -le $wr.T -or $y -ge $wr.B) { return $false }
+  $pt = New-Object AntumiDoubaoClick+POINT
+  $pt.X = $x; $pt.Y = $y
+  $hit = [AntumiDoubaoClick]::WindowFromPoint($pt)
+  if ($hit -eq [IntPtr]::Zero) { return $false }
+  return ([AntumiDoubaoClick]::GetAncestor($hit, 2) -eq $window)
+}
+
+function Test-CheckinName([string]$name) {
+  $t = (($name -replace '\s+', ' ').Trim())
+  if ($t -match '已签到|明日再来|明天再来|补签|签到日历|签到记录|签到规则|连续签到|签到提醒') { return $false }
+  return $t -match '^(?:立即|去|今日|每日)?签到(?:\s*(?:领|得|赢|抽).{0,16})?$'
 }
 
 function Find-MainWindow([uint32[]]$pids) {
@@ -194,9 +226,11 @@ function Find-CheckinButton([IntPtr]$window) {
     $c = $el.Current
     $name = [string]$c.Name
     if ($name -match '已签到|明日再来|明天再来') { $script:seenChecked = $true }
-    if ($c.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $name -match '签到' -and $name -notmatch '已签到') {
+    if ($c.ControlType.ProgrammaticName -eq 'ControlType.Button' -and (Test-CheckinName $name)) {
       $r = $c.BoundingRectangle
-      if ($c.IsEnabled -and -not $c.IsOffscreen -and $r.Width -gt 0 -and $r.Height -gt 0) {
+      $cx = [int]($r.X + $r.Width / 2)
+      $cy = [int]($r.Y + $r.Height / 2)
+      if ($c.IsEnabled -and -not $c.IsOffscreen -and $r.Width -gt 0 -and $r.Height -gt 0 -and (Test-ClickPointInWindow $window $cx $cy)) {
         return [pscustomobject]@{ X = [int]$r.X; Y = [int]$r.Y; W = [int]$r.Width; H = [int]$r.Height }
       }
     }
@@ -211,18 +245,20 @@ try {
   Finish @{ ok = $false; code = 'uia-unavailable' }
 }
 
+if (Test-DesktopLocked) { Finish @{ ok = $false; code = 'desktop-locked' } }
+
 $procs = Get-MainProcesses
-if ($procs.Count -eq 0) {
-  $exe = $env:ANTUMI_DOUBAO_EXE
-  if (-not $exe -or -not (Test-Path -LiteralPath $exe)) { Finish @{ ok = $false; code = 'app-missing' } }
-  Start-Process -FilePath $exe -ArgumentList '--force-renderer-accessibility' | Out-Null
-  $deadline = (Get-Date).AddSeconds(15)
-  do {
-    Start-Sleep -Milliseconds 350
-    $procs = Get-MainProcesses
-  } while ($procs.Count -eq 0 -and (Get-Date) -lt $deadline)
-  if ($procs.Count -eq 0) { Finish @{ ok = $false; code = 'launch-timeout' } }
-}
+if ($procs.Count -gt 0) { Finish @{ ok = $false; code = 'already-running' } }
+$exe = $env:ANTUMI_DOUBAO_EXE
+if (-not $exe -or -not (Test-Path -LiteralPath $exe)) { Finish @{ ok = $false; code = 'app-missing' } }
+Start-Process -FilePath $exe -ArgumentList '--force-renderer-accessibility' | Out-Null
+$deadline = (Get-Date).AddSeconds(15)
+do {
+  Start-Sleep -Milliseconds 350
+  $procs = Get-MainProcesses
+} while ($procs.Count -eq 0 -and (Get-Date) -lt $deadline)
+if ($procs.Count -eq 0) { Finish @{ ok = $false; code = 'launch-timeout' } }
+$script:launchedPids = @($procs | ForEach-Object { [int]$_.ProcessId })
 
 $pids = @($procs | ForEach-Object { [uint32]$_.ProcessId })
 $win = $null
@@ -282,15 +318,22 @@ Finish @{ ok = $false; code = 'click-failed' }
 const ClickResult = z.object({
   ok: z.boolean(),
   clicked: z.boolean().optional(),
-  code: z.string().optional()
+  code: z.string().optional(),
+  launchedPids: z.union([z.number().int().positive(), z.array(z.number().int().positive())]).optional()
 })
 
+function launchedPidsFrom(raw: number | number[] | undefined): number[] {
+  if (raw === undefined) return []
+  const list = Array.isArray(raw) ? raw : [raw]
+  return [...new Set(list.filter((id) => Number.isSafeInteger(id) && id > 0))]
+}
+
 export type ClickResult =
-  | { ok: true; clicked: true }
-  | { ok: false; code: string }
+  | { ok: true; clicked: true; launchedPids: number[] }
+  | { ok: false; code: string; launchedPids: number[] }
 
 export async function clickCheckinButton(executable: string, deps: ClickAppDeps = {}, signal?: AbortSignal): Promise<ClickResult> {
-  if ((deps.platform ?? process.platform) !== 'win32') return { ok: false, code: 'unsupported-platform' }
+  if ((deps.platform ?? process.platform) !== 'win32') return { ok: false, code: 'unsupported-platform', launchedPids: [] }
   const env = deps.env ?? process.env
   const run = deps.runPowerShell ?? defaultRunPowerShell(env)
   let stdout: string
@@ -301,39 +344,55 @@ export async function clickCheckinButton(executable: string, deps: ClickAppDeps 
       ...(signal ? { signal } : {})
     })
   } catch {
-    return { ok: false, code: 'automation-failed' }
+    return { ok: false, code: 'automation-failed', launchedPids: [] }
   }
   const parsed = ClickResult.safeParse(safeJson(stdout))
-  if (!parsed.success) return { ok: false, code: 'automation-failed' }
-  if (parsed.data.ok && parsed.data.clicked === true) return { ok: true, clicked: true }
-  return { ok: false, code: parsed.data.code ?? 'automation-failed' }
+  if (!parsed.success) return { ok: false, code: 'automation-failed', launchedPids: [] }
+  const launchedPids = launchedPidsFrom(parsed.data.launchedPids)
+  if (parsed.data.ok && parsed.data.clicked === true) return { ok: true, clicked: true, launchedPids }
+  return { ok: false, code: parsed.data.code ?? 'automation-failed', launchedPids }
 }
 
 const CLOSE_SCRIPT = String.raw`
 $ErrorActionPreference = 'SilentlyContinue'
-$deadline = (Get-Date).AddSeconds(5)
-do {
+$rootPids = @($env:ANTUMI_DOUBAO_CLOSE_PIDS -split ',' | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ } | Where-Object { $_ -gt 0 })
+if ($rootPids.Count -eq 0) { @{ ok = $true; closed = $true } | ConvertTo-Json -Compress; exit 0 }
+$targets = New-Object 'System.Collections.Generic.HashSet[int]'
+foreach ($id in $rootPids) { [void]$targets.Add($id) }
+$changed = $true
+while ($changed) {
+  $changed = $false
   $procs = @(Get-CimInstance Win32_Process -Filter "Name='Doubao.exe'")
   foreach ($p in $procs) {
-    try { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } catch {}
+    $parent = [int]$p.ParentProcessId
+    $child = [int]$p.ProcessId
+    if ($targets.Contains($parent) -and -not $targets.Contains($child)) { [void]$targets.Add($child); $changed = $true }
   }
+}
+foreach ($id in $targets) { try { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue } catch {} }
+$deadline = (Get-Date).AddSeconds(5)
+do {
+  $alive = @(Get-CimInstance Win32_Process -Filter "Name='Doubao.exe'" | Where-Object { $targets.Contains([int]$_.ProcessId) })
+  if ($alive.Count -eq 0) { break }
+  foreach ($p in $alive) { try { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } catch {} }
   Start-Sleep -Milliseconds 250
-  $left = @(Get-CimInstance Win32_Process -Filter "Name='Doubao.exe'").Count
-  if ($left -eq 0) { break }
 } while ((Get-Date) -lt $deadline)
-$left = @(Get-CimInstance Win32_Process -Filter "Name='Doubao.exe'").Count
+$left = @(Get-CimInstance Win32_Process -Filter "Name='Doubao.exe'" | Where-Object { $targets.Contains([int]$_.ProcessId) }).Count
 @{ ok = ($left -eq 0); closed = ($left -eq 0) } | ConvertTo-Json -Compress
 `
 
 const CloseResult = z.object({ ok: z.boolean(), closed: z.boolean().optional() })
 
-// Exits every Doubao.exe process (the main process and its renderer/utility children together).
-export async function closeDoubaoApp(deps: ClickAppDeps = {}): Promise<boolean> {
+// Exits only the main processes this plugin launched and their descendants; an unrelated copy of
+// Doubao the user started is left untouched.
+export async function closeDoubaoApp(pids: readonly number[], deps: ClickAppDeps = {}): Promise<boolean> {
   if ((deps.platform ?? process.platform) !== 'win32') return false
+  const targets = [...new Set(pids.filter((id) => Number.isSafeInteger(id) && id > 0))]
+  if (targets.length === 0) return true
   const env = deps.env ?? process.env
   const run = deps.runPowerShell ?? defaultRunPowerShell(env)
   try {
-    const stdout = await run(CLOSE_SCRIPT, { timeoutMs: CLOSE_TIMEOUT_MS })
+    const stdout = await run(CLOSE_SCRIPT, { env: { ANTUMI_DOUBAO_CLOSE_PIDS: targets.join(',') }, timeoutMs: CLOSE_TIMEOUT_MS })
     const parsed = CloseResult.safeParse(safeJson(stdout))
     return parsed.success && parsed.data.ok
   } catch {

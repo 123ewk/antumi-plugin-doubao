@@ -107,7 +107,7 @@ Antumi 主仓库（分支 `feat/doubao-checkin` / `fix/doubao-checkin-app-launch
    `subject` 必须是 CLI 登录态的真实 `user_id`（不能写死 `default`、不能是邮箱）；宿主用它在签到前核对当前账号。
 4. 登录失效（401/403 或业务码）→ 抛出 `PluginError` 提示重新 `doubao login`；非 Windows → 抛出不可用提示（宿主显示刷新失败，不影响对话）。
 
-> 部分账号（如企业/组织账号或没有余额的账号）的 `quota/summary` 会返回 `code: 0` 和套餐名，但不带 `quota_remaining_amount` 字段。插件额度协议要求返回 `wallet` 或 `window`，因此这种情况按余额 `0` 返回，避免宿主因读取失败继续保留上一个账号的旧余额。
+> 部分账号（如企业/组织账号或没有余额的账号）的 `quota/summary` 会返回 `code: 0` 和套餐名，但不带 `quota_remaining_amount` 字段。按维护者评审建议，这种情况不再按余额 `0` 返回，而是抛出读取失败，避免用户把“没返回余额”误解为余额为 0。
 
 ## 4. `checkins.daily` 实现逻辑
 
@@ -119,7 +119,7 @@ Antumi 主仓库（分支 `feat/doubao-checkin` / `fix/doubao-checkin-app-launch
 | --- | --- |
 | 非 Windows、CLI 未登录、登录失效、缺少桌面端版本信息 | `{ state: 'needs_action', message: '...' }`（提示检查系统/运行 `doubao login`/安装并打开豆包桌面端） |
 | 点击版：未 `done` 且注册表找不到豆包可执行文件 | `{ state: 'needs_action', message: '请先在这台电脑上安装豆包桌面端' }` |
-| 点击版：未 `done` 且豆包进程正在运行但没有辅助访问参数 | `{ state: 'needs_action', message: '请先完全退出正在运行的豆包桌面端，再点签到' }` |
+| 点击版：未 `done` 且豆包进程正在运行（无论是否带辅助访问参数） | `{ state: 'needs_action', message: '请先完全退出正在运行的豆包桌面端，再点签到' }` |
 | 点击版：无法列出豆包进程 | `{ state: 'unknown', message: '...' }` |
 | 网络/接口错误无法判断 | `{ state: 'unknown', message: '暂时查不到豆包签到状态' }` |
 | 接口正常返回且 `checked_in_today === true` | `{ state: 'done', subject: userId, serviceDay, streakDays }` |
@@ -128,7 +128,7 @@ Antumi 主仓库（分支 `feat/doubao-checkin` / `fix/doubao-checkin-app-launch
 
 - `serviceDay` 使用豆包按 `Asia/Shanghai` 计算的服务日：`done` 优先用 `last_checkin_date`（服务给出的实际日期），否则用当前上海日期；`available` 用当前上海日期。格式 `YYYY-MM-DD`。
 - 不得有任何副作用：只 GET 类 POST 查询 `launch` / `v3/detail`，不点按钮、不发写请求。
-- 点击版额外做只读 preflight（避免浪费当日尝试）：仅当状态为 `available` 时，才检查注册表可执行文件与正在运行的豆包进程；若进程正在运行但不是以辅助访问方式启动的（命令行不含 `--force-renderer-accessibility`），返回 `needs_action`，提示用户先完全退出豆包桌面端后再试。`done`/`inactive` 不检查桌面端，`inspect` 不启动/不关闭豆包。
+- 点击版额外做只读 preflight（避免浪费当日尝试）：仅当状态为 `available` 时，才检查注册表可执行文件与正在运行的豆包进程；只要发现任何豆包主进程正在运行（无论是否带 `--force-renderer-accessibility`），就返回 `needs_action`，提示用户先完全退出豆包桌面端后再试，避免插件介入或关闭用户正在使用的豆包。`done`/`inactive` 不检查桌面端，`inspect` 不启动/不关闭豆包。
 
 ### 4.2 `claim` 公共前置检查（≤55 秒）
 
@@ -169,34 +169,35 @@ Antumi 主仓库（分支 `feat/doubao-checkin` / `fix/doubao-checkin-app-launch
 
 ### 4.3.1 风险提示
 
-纯协议版不启动客户端，而是直接调用豆包非公开接口并在本地执行桌面端签名组件生成 `a_bogus`。这属于非官方客户端路径的自动化方式：豆包接口或客户端更新后可能失效；可能触发平台风控，导致签到失败或账号受限。该风险无法由插件单方面消除，已在插件 manifest 描述、README 中明确提示，用户可优先选择模拟点击版或手动签到。
+纯协议版不启动客户端，而是模拟豆包客户端环境生成签名、上报一次签到点击，并在本机独立 Node 子进程中运行豆包客户端自带的签名代码（从 `biz.pak` 只读提取的 `bdms.js`）生成 `a_bogus`，再直接调用豆包非公开接口。这属于非官方客户端路径的自动化方式：豆包接口或客户端更新后可能失效；可能触发平台风控，导致签到失败或账号受限。该风险无法由插件单方面消除，已在插件 manifest 描述、README 中明确提示（中英文描述开头即写 Windows 与风险，英文控制在 400 字符内避免市场截断），并声明 `access.processes` 包含 `node.exe`；用户可优先选择模拟点击版或手动签到。
 
 ### 4.4 启动客户端 + 真实点击版 `claim`
 
 1. 前置核对同 4.2；并确认桌面端状态：
    - 读取注册表 `HKCR/HKCU/HKLM\<scheme>\shell\open\command`（`scheme = doubaoapp`）解析豆包可执行文件路径并检查文件存在；找不到 → `failed`（未点击）。
-   - 若豆包已由用户以普通方式启动（无 `--force-renderer-accessibility`）：不应进入这里（`inspect` 已返回 `needs_action`）；兜底返回 `failed` 并提示先完全退出豆包。
+   - 只要发现任何豆包主进程正在运行（无论是否带辅助访问参数）：返回 `failed` 并提示先完全退出豆包，不介入用户正在使用的实例；脚本启动前也会再检查一次，竞态时返回 `already-running`。
 - 无法列出进程 → `failed`，未提交。
-2. 启动：若豆包未运行，用 `spawn(exe, ['--force-renderer-accessibility'], { detached: true, stdio: 'ignore' })` 启动（不经过 shell）。
-3. 等待窗口：PowerShell 内联脚本（`powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command <脚本字符串>`，插件包不能带 `.ps1` 文件）：
+2. 锁屏与环境检查：PowerShell 脚本通过 `OpenInputDesktop` + 桌面名是否为 `Default` 判断当前桌面是否锁定；锁屏时返回 `desktop-locked`，不启动、不点击；定时自动签到遇到锁屏不会记失败或暂停（见 4.4.1）。
+3. 启动：确认没有正在运行的豆包后，PowerShell `Start-Process` 用 `--force-renderer-accessibility` 启动本次由插件发起的豆包，并记录主进程 PID；不会复用或关闭用户启动的豆包。
+4. 等待窗口与点击：PowerShell 内联脚本（`powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command <脚本字符串>`，插件包不能带 `.ps1` 文件）：
    - `SetProcessDpiAwarenessContext(-4)` 保证坐标与 DPI 对齐；
-   - `EnumWindows` 找该进程最大的 `Chrome_WidgetWin_1` 主窗口，`ShowWindow(SW_RESTORE)` 恢复隐藏/最小化窗口，临时置顶 + `SetForegroundWindow`；
-   - 用 `UIAutomationClient` 遍历控件，找 `ControlType.Button` 且名称匹配含「签到」且不含「已签到」的按钮（当前文案「立即签到」；已签到时脚本返回 `already-checked-in`，文案变化找不到时返回 `button-not-found`，不盲点）；
+   - `EnumWindows` 找该进程最大的 `Chrome_WidgetWin_1` 主窗口，`ShowWindow(SW_RESTORE)` 恢复隐藏/最小化窗口，临时置顶 + `SetForegroundWindow`（会短暂置顶并把鼠标移到签到按钮，设置说明已告知用户）；
+   - 用 `UIAutomationClient` 遍历主窗口控件，仅接受 `ControlType.Button` 且名称完全匹配收紧后的签到文案（`立即签到`、`去签到`、`签到`、`今日签到`、`每日签到`，以及后接「领/得/赢/抽…」短文案；显式排除 `已签到`、`补签`、`签到提醒`、`签到日历`、`签到记录`、`签到规则`、`连续签到` 等），避免匹配历史对话标题；已签到时脚本返回 `already-checked-in`，文案变化找不到时返回 `button-not-found`，不盲点；
+   - 点击前用窗口矩形与 `WindowFromPoint` + `GetAncestor(GA_ROOT)` 校验按钮中心点确实属于该豆包主窗口（且未被其他窗口遮挡），否则跳过该候选；
    - 脚本内轮询窗口/按钮直到超时；点击前 `SetCursorPos` 到按钮中心，`mouse_event(LEFTDOWN/UP)` 完成一次真实鼠标点击，点击后恢复原鼠标位置、取消置顶；
-   - 脚本返回结果：`app-missing` / `accessibility-unavailable` / `launch-timeout` / `window-timeout` / `button-not-found` / `click-failed` → `failed`（明确未点击）；`automation-failed`（脚本异常等无法确认是否点击）→ `unconfirmed`；`already-checked-in` → 轮询只读状态确认，确认 `checked_in_today === true` 返回 `done`，否则 `unconfirmed`；
+   - 脚本返回结果：`desktop-locked` / `already-running` / `app-missing` / `accessibility-unavailable` / `launch-timeout` / `window-timeout` / `button-not-found` / `click-failed` → 明确未点击；`automation-failed`（脚本异常等无法确认是否点击）→ `unconfirmed`；`already-checked-in` → 轮询只读状态确认，确认 `checked_in_today === true` 返回 `done`，否则 `unconfirmed`；脚本结果同时返回本次启动的主进程 PID 列表 `launchedPids`；
    - 正常点击后轮询只读状态（最多 12 次：首次等 700ms，其后每次 1200ms，每次状态请求超时 8 秒）直到 `checked_in_today === true`；
-   - 确认成功后完全退出豆包：PowerShell 循环 `Stop-Process` 结束全部 `Doubao.exe`（包括用户原本打开的实例），最多等待约 5 秒到进程数为 0；关闭失败不改变已确认的签到结果；
+   - 只关闭本次由插件启动的豆包：PowerShell 根据 `launchedPids` 找出这些主进程及其子孙进程（`ParentProcessId` 关系）并 `Stop-Process`，最多等待约 5 秒；不结束其他 `Doubao.exe`；关闭失败不改变已确认的签到结果；无论成功、失败、已签到或结果未确认，只要脚本已启动豆包，都会尝试关闭本次启动的实例，避免残留窗口；
    - 确认超时或取消 → `unconfirmed`（不重试，交给宿主当天锁定与复查）。
-4. 返回结果同 4.3 的完成格式（`serviceDay` 取回查的 `last_checkin_date`，`streakDays` 取 `continuous_days`，`reward` 有则带）。
-5. 如果豆包原本就由用户打开并且带有辅助访问标志（例如之前由插件启动后未关闭），点击成功（或脚本报告已签到并确认 `done`）后也会完全退出所有豆包进程；当前没有单独设置项，按此前需求固定为成功后完全退出。
+5. 返回结果同 4.3 的完成格式（`serviceDay` 取回查的 `last_checkin_date`，`streakDays` 取 `continuous_days`，`reward` 有则带）。
 
 ### 4.4.1 定时自动签到（两个版本共用一套触发与状态）
 
 - 复用 Antumi 的 `contributes.schedules`（SDK 0.10+）作为触发源，不写 Windows 计划任务、不留常驻进程；Antumi 停用插件或「停用所有插件」后不再触发。
 - 设置项 `autoCheckin` 默认 `false`，必须用户在插件设置里手动打开；关闭时 schedule 处理函数立即返回，不读写状态、不请求网络、不操作桌面/提交。
 - 默认时间窗口为本地时间 **13:30–15:30**：manifest 声明 5 个候选点（13:30/14:00/14:30/15:00/15:30），每天第一次触发时用系统随机数在五个点中选一个当天目标（写入插件 `dataDir/auto-checkin.json`），到达目标点后等待 0–8 秒随机抖动再执行；如果目标点执行被跳过（如豆包正在普通使用），同窗口后续触发点可继续尝试。
-- 错过 13:30–15:30 窗口时：manifest 声明 15:40/15:50、16:00–23:50 每 10 分钟和 23:55 的补签触发点；当天第一次补签触发点会立即执行（不加延迟），以满足「当天打开 Antumi 后 10 分钟内补签」；同一天已记录完成/尝试后后续触发点直接返回。
-- 兼容与保护：使用本地时间与本地日期记录当天状态；状态放在 Antumi 分配的每用户 `dataDir`，不写用户目录其他位置；同账号当天只尝试一次（点击前先落盘 `attempted`，异常或结果不确定也不重试）；先只读查询状态，已签到/无活动只记录结果不点击；豆包正在无辅助访问参数运行、找不到客户端或版本信息时跳过，不打扰用户；触发次数受每天一次实际签到限制。
+- 错过 13:30–15:30 窗口时：按维护者评审建议减少补签次数，manifest 声明 15:40、16:00–23:00 每小时整点、23:55 三个补签触发点；当天第一个补签触发点会立即执行（不加延迟），同一天已记录完成/尝试后后续触发点直接返回；每次唤醒约 15 次/天（原为 56 次）。
+- 兼容与保护：使用本地时间与本地日期记录当天状态；状态放在 Antumi 分配的每用户 `dataDir`，不写用户目录其他位置；**每次定时触发先读取本地 `auto-checkin.json`**：只要存在 `paused`（任意日期）或当天已有 `result`（含 done/inactive/failed/attempted），就在解密 CLI 登录态前直接返回，不再每次唤醒都执行 DPAPI；同账号当天只尝试一次（点击前先落盘 `attempted`，异常或结果不确定也不重试）；先只读查询状态，已签到/无活动只记录结果不点击；任何豆包进程正在运行（包括带辅助访问参数）、找不到客户端或版本信息时跳过，不打扰用户；点击版锁屏时跳过并保留当天未尝试状态，供后续定时重试；触发次数受每天一次实际签到限制。
 - 限制：Antumi schedule 声明是静态的，无法随设置关闭移除，所以插件启用且 Antumi 运行时，即使自动签到关闭，宿主也会按上述时间点唤醒插件进程检查并立即返回；仍只在运行时生效，不补历史天。模拟点击版在点击前保存 attempted 状态并复用点击确认流程；纯协议版先解析桌面端签名配置和指纹，再调用一次协议提交，按提交结果记录 done/inactive/unconfirmed/failed。两个版本同样默认关闭、每天最多一次真正尝试。
 
 #### 失败暂停与恢复
@@ -206,7 +207,7 @@ Antumi 主仓库（分支 `feat/doubao-checkin` / `fix/doubao-checkin-app-launch
 - 登录过期（`auth-expired`）不暂停，只停止当天尝试；缺少客户端/版本/配置、豆包正在正常使用、网络查询失败等未真正尝试的跳过也不暂停。
 - 新增命令 `reset-auto-checkin`（「重置定时自动签到」），清除 `paused` 后下一次可执行的定时重新尝试；不会删除当天已有的失败记录。
 - manifest 新增 `access.antumi: notify` 权限用于暂停通知，并新增命令声明。
-- Antumi 没有应用启动事件、schedules 也不支持一次性延迟，因此“启动 Antumi 后几分钟触发一次”无法纯插件实现；当前仍是 13:30–15:30 随机 + 15:30 后每 10 分钟检查的补签。
+- Antumi 没有应用启动事件、schedules 也不支持一次性延迟，因此“启动 Antumi 后几分钟内精确触发一次”无法纯插件实现；按维护者建议当前改为 13:30–15:30 随机 + 15:40 + 16:00–23:00 每小时检查 + 23:55 的补签。
 
 ## 5. 兼容方式与边界
 
@@ -215,7 +216,7 @@ Antumi 主仓库（分支 `feat/doubao-checkin` / `fix/doubao-checkin-app-launch
 - 最低宿主：Antumi `0.23.4-beta.3`（`PLUGIN_CHECKINS_SINCE`），SDK `0.18.0`；`engines.antumi: ">=0.23.4-beta.3 <1.0.0"`。更早版本无法安装（防止 manifest 中 `checkins` 被静默丢弃）。
 - 插件包内 vendored SDK：`vendor/antumi-plugin-sdk-0.18.0.tgz`（由本地主仓库 `packages/plugin-sdk` 打包），当前不依赖 npm 已发布版本；SDK 正式发布后可改为 `^0.18.0`。
 - 插件只声明 `contributes.quotas` + `contributes.checkins`，不依赖 `pages`/`views`/`schedules` 等可选能力；旧版插件宿主（不支持 checkins）不会安装此包。
-- 插件状态：无跨调用内存；不依赖 `host.call` 或 `access.antumi` 数据；失败消息通过 `PluginError` 或 `message` 字段给用户，不输出 Cookie/Token/响应正文。
+- 插件状态：无跨调用内存；仅暂停通知使用 `host.call('notify', ...)`；失败消息通过 `PluginError` 或 `message` 字段给用户，不输出 Cookie/Token/响应正文。纯协议版在 `access.processes` 中声明 `node.exe` 以匹配签名子进程。
 - 同一插件更新或设置变化时，宿主按规则要求用户重新启用签到；更新保持 `subject`（`user_id`）稳定即可继续识别账号。
 - 插件展示位置只有桌面端底栏/「设置 → 额度」；手机端不显示，不额外提供页面。
 - **不重复**：不修改任何原生账号卡片/额度读取逻辑（主仓库已有）；不自行做当日熔断或跨日检查；不实现登录 UI。
@@ -261,12 +262,12 @@ Antumi 主仓库（分支 `feat/doubao-checkin` / `fix/doubao-checkin-app-launch
 - 使用 Antumi 隔离目录（`ANTUMI_HOME=~/.antumi-demo`）安装 `dist/plugin/*.zip` 或开发模式目录；
 - 在「设置 → 额度」确认豆包额度卡片、启用签到、点击签到、成功后余额刷新、当日不可重复提交；
 - 验证活动结束模拟（fixture 空活动组/无 `daily_signin`）时显示无活动且不报错；
-- 点击版验证：未运行豆包时启动并弹出主窗口、UIA 找到按钮、真实点击、确认后完全退出；豆包已运行但未带辅助访问参数时 `inspect` 返回 `needs_action`；关闭失败/超时的清理。
+- 点击版验证：未运行豆包时启动并弹出主窗口、UIA 找到按钮、真实点击、确认后只关闭本次启动的豆包进程树；豆包已运行（无论是否带辅助访问参数）时 `inspect` 返回 `needs_action`；锁屏跳过且不暂停；关闭失败/超时的清理。
 
 ## 7. 实现与验证状态
 
 1. 已完成：共享模块（`shared/`）与两个插件的 `quotas.doubao`、`checkins.daily.inspect`、`checkins.daily.claim`。
 2. 已完成：纯协议版桌面端参数、`biz.pak` 提取、动态指纹、签名子进程与 `landing/get → report（best-effort）→ checkin` 写链路。
 3. 已完成：点击版注册表定位、PowerShell UI Automation 点击、只读状态确认与完全退出进程。
-4. 已完成：单元测试与 `npm run check` 打包（纯协议 23 项、点击 20 项测试通过）；本地只读冒烟已通过（额度、状态、签名生成、可执行文件探测、脚本点击失败路径与完全退出）。
+4. 已完成：单元测试与 `npm run check` 打包（纯协议 37 项、点击 31 项测试通过）；本地只读冒烟已通过（额度、状态、签名生成、可执行文件探测、脚本语法解析与点击失败路径）。
 5. 待用户本地验证：真实点击签到与纯协议写入（当前测试账号当天已签到，状态为 `done`）。之后提交/推送并附 ZIP 发布。

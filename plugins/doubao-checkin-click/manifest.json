@@ -1,12 +1,12 @@
 {
   "id": "ewk.doubao-checkin-click",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "name": "豆包签到 · 模拟点击版",
-  "description": "打开豆包桌面端并模拟真实鼠标点击完成签到，确认后退出客户端，同时显示豆包额度。支持 Antumi 0.23.4-beta.3 及以上（低于 1.0.0），仅 Windows。定时自动签到默认关闭，开启路径：「设置 → 插件」→ 本插件右侧「⋯」→ 设置 → 定时自动签到。插件「何时运行」里的多条下午定时只用于随机选时和补签检查，未开启自动签到时会立即返回，不操作桌面或提交。",
+  "description": "仅 Windows：打开豆包桌面端并模拟真实鼠标点击完成签到，确认后只关闭本次由插件启动的豆包，同时显示豆包额度。支持 Antumi 0.23.4-beta.3 及以上（低于 1.0.0）。定时自动签到默认关闭，开启路径：「设置 → 插件」→ 本插件右侧「⋯」→ 设置 → 定时自动签到。插件「何时运行」里的下午定时只用于随机选时和补签检查，未开启自动签到时会立即返回，不操作桌面或提交。",
   "translations": {
     "en": {
       "name": "Doubao check-in · simulated click",
-      "description": "Opens the Doubao desktop app, clicks its real check-in button and closes it after confirming; shows the Doubao balance. Requires Antumi 0.23.4-beta.3 or later (<1.0.0), Windows only. Scheduled auto check-in is off by default (Settings → Plugins → ⋯ → Settings); the afternoon schedule entries are its random-time and catch-up checks only."
+      "description": "Windows only. Opens the Doubao desktop app, clicks its real check-in button and closes only the Doubao it started after confirming; shows the Doubao balance. Requires Antumi 0.23.4-beta.3 or later (<1.0.0). Scheduled auto check-in is off by default (Settings → Plugins → ⋯ → Settings); the afternoon schedule entries are its random-time and catch-up checks only."
     }
   },
   "engines": {
@@ -38,13 +38,13 @@
         "key": "autoCheckin",
         "type": "boolean",
         "label": "定时自动签到",
-        "hint": "默认关闭。开启后，每天在 13:30–15:30 之间随机选一个时间自动打开豆包并点击签到一次；如果错过这个时段，当天打开 Antumi 后 10 分钟内补一次。仅在 Antumi 运行时生效；豆包桌面端正由你使用时不会打断。如果同时安装了纯协议版，请只打开其中一个插件的定时自动签到，避免两个版本重复执行。如果自动执行明确失败（登录过期除外），会暂停后续自动签到并通过系统通知说明原因；可在 Antumi 命令面板运行「重置定时自动签到」恢复。",
+        "hint": "默认关闭。开启后，每天在 13:30–15:30 之间随机选一个时间自动打开豆包并点击签到一次（会把豆包窗口置顶并短暂移动鼠标）；如果错过这个时段，当天之后从 15:40 开始每小时检查一次并补签。仅在 Antumi 运行时生效；豆包桌面端已在运行时不会打断。如果同时安装了纯协议版，请只打开其中一个插件的定时自动签到，避免两个版本重复执行。如果自动执行明确失败（登录过期除外），会暂停后续自动签到并通过系统通知说明原因；可在 Antumi 命令面板运行「重置定时自动签到」恢复。",
         "required": false,
         "default": false,
         "translations": {
           "en": {
             "label": "Scheduled auto check-in",
-            "hint": "Off by default. When on, opens Doubao and clicks check-in once a day at a random time between 13:30 and 15:30; if that window is missed, it catches up within 10 minutes after Antumi is opened later that day. Only while Antumi is running, and it does not interrupt a Doubao app you are already using. If both plugins are installed, enable scheduled auto check-in in only one of them. On an explicit non-login failure it pauses later runs and sends a system notification explaining why; run “Reset scheduled check-in” from the Antumi command palette to resume."
+            "hint": "Off by default. When on, opens Doubao and clicks check-in once a day at a random time between 13:30 and 15:30 (it brings the Doubao window to the front and briefly moves the mouse pointer); if that window is missed, it checks hourly from 15:40 later that day and catches up. Only while Antumi is running, and it does not interrupt Doubao if it is already running. If both plugins are installed, enable scheduled auto check-in in only one of them. On an explicit non-login failure it pauses later runs and sends a system notification explaining why; run “Reset scheduled check-in” from the Antumi command palette to resume."
           }
         }
       }
@@ -72,11 +72,11 @@
       },
       {
         "id": "afternoon-catchup-early",
-        "cron": "40,50 15 * * *"
+        "cron": "40 15 * * *"
       },
       {
         "id": "afternoon-catchup-late",
-        "cron": "*/10 16-23 * * *"
+        "cron": "0 16-23 * * *"
       },
       {
         "id": "afternoon-catchup-end",

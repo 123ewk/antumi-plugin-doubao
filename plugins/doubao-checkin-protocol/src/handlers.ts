@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto'
 import { PluginError, pickText, type PluginCallFields, type PluginCheckins, type PluginCommands, type PluginQuotas, type PluginSchedules } from '@antumi/plugin-sdk'
-import { pluginHome, readDoubaoCliSession, type DoubaoCliSession } from '../../../shared/doubao-auth.js'
+import { doubaoCliLoginRoot, pluginHome, readDoubaoCliSession, resolveActiveDoubaoUserId, type DoubaoCliSession } from '../../../shared/doubao-auth.js'
 import { resolveDoubaoClientVersions, type DoubaoClientVersions } from '../../../shared/doubao-client-versions.js'
 import { DoubaoError } from '../../../shared/doubao-errors.js'
 import { lookupDoubaoQuota } from '../../../shared/doubao-quota.js'
@@ -28,6 +28,7 @@ export type ProtocolHandlerDeps = {
   home?: string
   now?: () => number
   readSession?: () => Promise<DoubaoCliSession | 'unsupported-sign-in' | null>
+  readActiveUserId?: () => Promise<string | null>
   resolveVersions?: () => Promise<DoubaoClientVersions | null>
   resolveDesktop?: () => Promise<DoubaoDesktopConfig | null>
   collectFingerprint?: () => Promise<DoubaoFingerprint | null>
@@ -57,6 +58,7 @@ export function createHandlers(deps: ProtocolHandlerDeps = {}): { quotas: Plugin
   const home = deps.home ?? pluginHome(env)
   const now = deps.now ?? Date.now
   const readSession = deps.readSession ?? (() => readDoubaoCliSession({ platform, env, home }))
+  const readActiveUserId = deps.readActiveUserId ?? (() => resolveActiveDoubaoUserId(doubaoCliLoginRoot(env, platform, home)))
   const resolveVersions = deps.resolveVersions ?? (() => resolveDoubaoClientVersions({ platform, env, home }))
   const resolveDesktop = deps.resolveDesktop ?? (() => resolveDoubaoDesktopConfig({ platform, env, home }))
   const readFingerprint = deps.collectFingerprint ?? (() => collectFingerprint({ platform, env }))
@@ -79,13 +81,19 @@ export function createHandlers(deps: ProtocolHandlerDeps = {}): { quotas: Plugin
     if (platform !== 'win32' || context.settings.autoCheckin !== true || context.signal.aborted) return
     const dataDir = context.dataDir
     const current = now()
-    const session = await readSession().catch(() => null)
-    if (!session || session === 'unsupported-sign-in') return
     const day = localDateKey(current)
-    const local = new Date(current)
-    const localMinute = local.getHours() * 60 + local.getMinutes()
+    // Check today's local state before decrypting the CLI sign-in; a completed or paused day must
+    // not pay for DPAPI on every schedule wake-up.
     let state = await readAutoCheckinState(dataDir).catch(() => null)
     if (state?.paused) return
+    if (state?.day === day && state.result) {
+      const activeUserId = await readActiveUserId().catch(() => null)
+      if (activeUserId === null || activeUserId === state.subject) return
+    }
+    const session = await readSession().catch(() => null)
+    if (!session || session === 'unsupported-sign-in') return
+    const local = new Date(current)
+    const localMinute = local.getHours() * 60 + local.getMinutes()
     const save = (next: AutoCheckinState) => writeAutoCheckinState(dataDir, next).then(() => true, () => false)
     if (!state || state.day !== day || state.subject !== session.userId) {
       let targetMinute = localMinute
