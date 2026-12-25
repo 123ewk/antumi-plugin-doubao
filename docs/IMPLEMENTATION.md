@@ -213,8 +213,7 @@ Antumi 主仓库（分支 `feat/doubao-checkin` / `fix/doubao-checkin-app-launch
 
 ### 5.1 Antumi / 插件宿主兼容
 
-- 最低宿主：Antumi `0.23.4-beta.3`（`PLUGIN_CHECKINS_SINCE`），SDK `0.18.0`；`engines.antumi: ">=0.23.4-beta.3 <1.0.0"`。更早版本无法安装（防止 manifest 中 `checkins` 被静默丢弃）。
-- 插件包内 vendored SDK：`vendor/antumi-plugin-sdk-0.18.0.tgz`（由本地主仓库 `packages/plugin-sdk` 打包），当前不依赖 npm 已发布版本；SDK 正式发布后可改为 `^0.18.0`。
+- 最低宿主：Antumi `0.23.4-beta.3`（`PLUGIN_CHECKINS_SINCE`），SDK `0.23.0`（npm `@antumi/plugin-sdk@^0.23.0`）；`engines.antumi: ">=0.23.4-beta.3 <1.0.0"`，`platforms: ["windows"]`。更早版本无法安装（防止 manifest 中 `checkins` 被静默丢弃）；不认识 `platforms` 的旧版宿主仍可安装，因此描述开头的“仅 Windows”和插件内系统判断保留。
 - 插件只声明 `contributes.quotas` + `contributes.checkins`，不依赖 `pages`/`views`/`schedules` 等可选能力；旧版插件宿主（不支持 checkins）不会安装此包。
 - 插件状态：无跨调用内存；仅暂停通知使用 `host.call('notify', ...)`；失败消息通过 `PluginError` 或 `message` 字段给用户，不输出 Cookie/Token/响应正文。纯协议版在 `access.processes` 中声明 `node.exe` 以匹配签名子进程。
 - 同一插件更新或设置变化时，宿主按规则要求用户重新启用签到；更新保持 `subject`（`user_id`）稳定即可继续识别账号。

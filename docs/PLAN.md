@@ -11,7 +11,7 @@ Antumi 已合入原生豆包账号卡片（登录态、余额、只读签到状�
 
 ## 依赖的宿主能力
 
-- Antumi ≥ `0.23.4-beta.3`，插件 SDK `0.18.0`，`manifest` 声明 `engines.antumi: ">=0.23.4-beta.3 <1.0.0"`。
+- Antumi ≥ `0.23.4-beta.3`，插件 SDK `0.23.0`，`manifest` 声明 `engines.antumi: ">=0.23.4-beta.3 <1.0.0"` 与 `platforms: ["windows"]`。
 - `contributes.quotas`：底栏状态栏和「设置 → 额度」显示豆包额度；返回 `subject`（豆包 CLI 登录态的 `user_id`）、套餐名和额度余额；每 15 分钟及手动刷新时读取。
 - `contributes.checkins`：给额度绑定一个每日签到，Antumi 自动渲染「启用签到」确认和「签到」按钮，`timeZone` 为 `Asia/Shanghai`。
   - `inspect`（≤ 28 秒，只读）：返回 `available` / `done` / `inactive` 等，带 `subject`、`serviceDay`、`streakDays`。

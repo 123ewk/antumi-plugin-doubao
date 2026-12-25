@@ -7,6 +7,7 @@ import { createHandlers } from './handlers.js'
 describe('plugin scaffold', () => {
   it('has a valid manifest with matching quota and check-in handlers', () => {
     const parsed = PluginManifest.parse(manifest)
+    expect(parsed.platforms).toEqual(['windows'])
     const handlers = createHandlers()
     expect(Object.keys(handlers.quotas)).toEqual((parsed.contributes.quotas ?? []).map((quota) => quota.id))
     expect(Object.keys(handlers.checkins)).toEqual((parsed.contributes.checkins ?? []).map((checkin) => checkin.id))
@@ -15,6 +16,7 @@ describe('plugin scaffold', () => {
     expect(Object.keys(handlers.commands)).toEqual((parsed.contributes.commands ?? []).map((command) => command.id))
   })
   it('puts Windows and the risk notice first, stays under the market limit and declares the Node child', () => {
+    expect(manifest.platforms).toEqual(['windows'])
     expect(manifest.description.startsWith('仅 Windows')).toBe(true)
     expect(manifest.translations.en.description.startsWith('Windows only')).toBe(true)
     expect(manifest.translations.en.description.length).toBeLessThanOrEqual(400)
